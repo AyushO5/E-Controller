@@ -4,7 +4,6 @@
 
 E-Controller streams mobile multi-touch and gyroscope inputs from any modern web browser to your PC over local Wi-Fi using an ultra-compact **16-byte binary WebSocket protocol** over a single unified port (`8765`). The lightweight Python daemon decodes packets in real time, injects native OS-level Xbox 360 controller events via **ViGEmBus** on Windows or **uinput** on Linux, and streams force-feedback rumble back to your phone.
 
-> **[🎥 Insert 15-second split-screen demo GIF or screenshot here]**
 
 ---
 
