@@ -1,17 +1,3 @@
-"""
-OS Gamepad Driver Abstraction Layer — Checkpoint 4 (Fixed)
-
-Supports:
-  - Linux   : native kernel uinput device (Xbox 360 controller) via evdev.
-              Includes try/except fallback for kernels that reject FF_RUMBLE,
-              ensuring standard Xbox 360 gamepad creation always succeeds.
-              Never calls event_dev.grab() so games receive input uninhibited.
-  - Windows : ViGEmBus virtual controller via vgamepad with rumble notification.
-  - Fallback: MockGamepadDriver for headless/permission-restricted environments.
-
-Includes ensure_initialized() for re-activation on client handshake.
-"""
-
 import asyncio
 import logging
 import platform
@@ -22,12 +8,10 @@ from protocol import ButtonMask, BUTTON_NAMES, GamepadState
 
 logger = logging.getLogger("GamepadDriver")
 
-RumbleCallback = Optional[Callable[[int, int], None]]   # (low_freq, high_freq)
+RumbleCallback = Optional[Callable[[int, int], None]]
 
 
 class BaseGamepadDriver(ABC):
-    """Abstract base for all OS virtual gamepad drivers."""
-
     def __init__(self):
         self.is_mock: bool = False
         self.device_name: str = "Unknown"
@@ -45,7 +29,6 @@ class BaseGamepadDriver(ABC):
     def close(self): ...
 
     def ensure_initialized(self):
-        """Ensure the underlying virtual device is instantiated and ready."""
         pass
 
     def set_rumble_callback(
@@ -53,7 +36,6 @@ class BaseGamepadDriver(ABC):
         cb: RumbleCallback,
         loop: Optional[asyncio.AbstractEventLoop] = None,
     ):
-        """Register a callback invoked when force feedback occurs."""
         self.on_rumble = cb
         if loop is not None:
             self._rumble_loop = loop
@@ -64,7 +46,6 @@ class BaseGamepadDriver(ABC):
                 self._rumble_loop = None
 
     def _fire_rumble(self, low: int, high: int):
-        """Call on_rumble thread-safely across worker threads and event loops."""
         if self.on_rumble is None:
             return
         target_loop = self._rumble_loop
@@ -77,13 +58,7 @@ class BaseGamepadDriver(ABC):
         except RuntimeError:
             self.on_rumble(low, high)
 
-
-# ---------------------------------------------------------------------------
-# Mock driver
-# ---------------------------------------------------------------------------
 class MockGamepadDriver(BaseGamepadDriver):
-    """Console-logging mock driver with test rumble support."""
-
     def __init__(self, reason: str = ""):
         super().__init__()
         self.is_mock = True
@@ -122,19 +97,7 @@ class MockGamepadDriver(BaseGamepadDriver):
     def close(self):
         print("[OS Gamepad Event] Closing mock driver.")
 
-
-# ---------------------------------------------------------------------------
-# Linux — evdev uinput with graceful FF_RUMBLE fallback
-# ---------------------------------------------------------------------------
 class LinuxUInputGamepad(BaseGamepadDriver):
-    """
-    Native Linux virtual Xbox 360 controller.
-    Wraps FF_RUMBLE setup in a try/except fallback so that if uinput rejects
-    rumble capabilities on this kernel, it cleanly falls back to initializing
-    a standard Xbox 360 gamepad without rumble.
-    Never grabs the device exclusively so games and OS testers read it cleanly.
-    """
-
     def __init__(self, defer_init: bool = False):
         super().__init__()
         import evdev
@@ -170,7 +133,6 @@ class LinuxUInputGamepad(BaseGamepadDriver):
             self._init_device()
 
     def _init_device(self):
-        """Initialize uinput with FF_RUMBLE fallback to standard Xbox 360 pad."""
         ecodes = self.ecodes
         evdev = self.evdev
         AbsInfo = evdev.AbsInfo
@@ -191,7 +153,6 @@ class LinuxUInputGamepad(BaseGamepadDriver):
             ecodes.EV_ABS: abs_caps,
         }
 
-        # Step 1: Try creating with EV_FF (FF_RUMBLE)
         device = None
         has_rumble = False
         try:
@@ -205,7 +166,6 @@ class LinuxUInputGamepad(BaseGamepadDriver):
             has_rumble = True
             print(f"[GamepadDriver] Created native device with rumble: {device.name} ({device.device.path})")
         except Exception as exc:
-            # Fall back to standard Xbox 360 controller without rumble
             print(f"[GamepadDriver] uinput rejected FF_RUMBLE ({exc}). Falling back to standard gamepad.")
             try:
                 device = evdev.UInput(
@@ -222,7 +182,6 @@ class LinuxUInputGamepad(BaseGamepadDriver):
         self.has_rumble = has_rumble
         self.device_name = f"Linux uinput: {self.device.name} ({self.device.device.path})"
 
-        # Start rumble reader only if rumble capability succeeded
         if self.has_rumble:
             try:
                 loop = asyncio.get_running_loop()
@@ -231,7 +190,6 @@ class LinuxUInputGamepad(BaseGamepadDriver):
                 pass
 
     def ensure_initialized(self):
-        """Ensure the uinput device is ready."""
         if self.device is None:
             self._init_device()
         self.reset()
@@ -247,12 +205,10 @@ class LinuxUInputGamepad(BaseGamepadDriver):
         )
 
     async def _rumble_read_loop(self):
-        """Non-exclusive reader for force-feedback events."""
         if not self.has_rumble or self.device is None:
             return
         try:
             event_dev = self.evdev.InputDevice(self.device.device.path)
-            # NEVER call event_dev.grab()! Grab locks out the OS and games.
         except Exception as e:
             logger.debug("Cannot open event device for rumble reading: %s", e)
             return
@@ -328,13 +284,7 @@ class LinuxUInputGamepad(BaseGamepadDriver):
             finally:
                 self.device = None
 
-
-# ---------------------------------------------------------------------------
-# Windows — vgamepad with notification callback
-# ---------------------------------------------------------------------------
 class WindowsVGamepad(BaseGamepadDriver):
-    """Windows ViGEmBus virtual Xbox 360 controller with rumble notification."""
-
     def __init__(self, defer_init: bool = False):
         super().__init__()
         import vgamepad as vg
@@ -417,10 +367,6 @@ class WindowsVGamepad(BaseGamepadDriver):
             finally:
                 self.gamepad = None
 
-
-# ---------------------------------------------------------------------------
-# Factory
-# ---------------------------------------------------------------------------
 def create_gamepad_driver(force_mock: bool = False, defer_init: bool = False) -> BaseGamepadDriver:
     if force_mock:
         return MockGamepadDriver("--mock flag")

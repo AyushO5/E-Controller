@@ -1,9 +1,4 @@
 #!/usr/bin/env python3
-"""
-Virtual Gamepad PC Host Daemon
-CLI entry point, startup pre-flight checks, LAN IP detection,
-terminal QR code generation, and server orchestration.
-"""
 
 import argparse
 import asyncio
@@ -32,10 +27,6 @@ UDEV_RULE_CMD = (
     "&& sudo udevadm control --reload-rules && sudo udevadm trigger"
 )
 
-
-# ---------------------------------------------------------------------------
-# Error box helper (clean messages, never a stack trace)
-# ---------------------------------------------------------------------------
 def _print_error_box(title: str, lines: List[str]) -> None:
     print("\n" + "=" * 68)
     print(f"  [ERROR] {title}")
@@ -44,12 +35,7 @@ def _print_error_box(title: str, lines: List[str]) -> None:
         print(f"  {line}")
     print("=" * 68 + "\n")
 
-
-# ---------------------------------------------------------------------------
-# 1. OS gamepad driver & permission pre-flight
-# ---------------------------------------------------------------------------
 def verify_driver_preflight(force_mock: bool = False) -> str:
-    """Validate the OS virtual-gamepad stack. Returns a short label, or exits with a clear message."""
     if force_mock:
         return "Mock Gamepad (--mock)"
 
@@ -75,7 +61,6 @@ def verify_driver_preflight(force_mock: bool = False) -> str:
             ])
             sys.exit(1)
         finally:
-            # Free the test handle immediately so player slot P1 stays available
             if test_pad is not None:
                 try:
                     test_pad.reset()
@@ -136,10 +121,6 @@ def verify_driver_preflight(force_mock: bool = False) -> str:
 
     return "Mock Gamepad"
 
-
-# ---------------------------------------------------------------------------
-# 2. Network: smart LAN IP detection
-# ---------------------------------------------------------------------------
 _VIRTUAL_HINTS = (
     "wsl", "vethernet", "docker", "hyper-v", "vbox", "virtualbox", "vmware",
     "vmnet", "br-", "veth", "virbr", "tailscale", "loopback", "pseudo",
@@ -147,7 +128,6 @@ _VIRTUAL_HINTS = (
 
 
 def _score_lan_candidate(ip_str: str, iface_hint: str = "", is_default_route: bool = False) -> Optional[int]:
-    """Score an IPv4 candidate; None means unusable."""
     try:
         ip = ipaddress.ip_address(ip_str)
     except ValueError:
@@ -167,7 +147,6 @@ def _score_lan_candidate(ip_str: str, iface_hint: str = "", is_default_route: bo
     else:
         score += 5
 
-    # Typical virtual-adapter ranges
     if (octets[0], octets[1]) == (192, 168) and octets[2] == 56:
         score -= 100
     if (octets[0], octets[1]) == (172, 17):
@@ -185,7 +164,6 @@ def _score_lan_candidate(ip_str: str, iface_hint: str = "", is_default_route: bo
 
 
 def _interface_candidates() -> List[Tuple[str, str]]:
-    """Return (ip, interface_hint) pairs from the OS (best effort)."""
     found: List[Tuple[str, str]] = []
     try:
         if sys.platform == "win32":
@@ -210,7 +188,6 @@ def _interface_candidates() -> List[Tuple[str, str]]:
 
 
 def detect_lan_ip(override_ip: str = "") -> Tuple[str, bool]:
-    """Return (ip, ok). ok is False when no usable Wi-Fi/LAN address was found."""
     if override_ip:
         return override_ip, _score_lan_candidate(override_ip) is not None
 
@@ -248,13 +225,8 @@ def detect_lan_ip(override_ip: str = "") -> Tuple[str, bool]:
 
 
 def get_lan_ip() -> str:
-    """Detect the machine's primary local area network (LAN) IPv4 address."""
     return detect_lan_ip()[0]
 
-
-# ---------------------------------------------------------------------------
-# 3. Port conflict pre-flight
-# ---------------------------------------------------------------------------
 def _port_in_use_box(label: str, port: int, flag: str, exc: Exception) -> None:
     _print_error_box(f"{label} port {port} is already in use", [
         "Another program (possibly an older E-Controller instance that is still running)",
@@ -284,14 +256,9 @@ def verify_ports_preflight(bind_host: str, port: int, ws_port: Optional[int] = N
         finally:
             s.close()
 
-
-# ---------------------------------------------------------------------------
-# 4. Startup banner
-# ---------------------------------------------------------------------------
 def print_banner(lan_ip: str, port: int, driver_name: str, is_mock: bool,
                  driver_label: str = "", lan_ok: Optional[bool] = None,
                  use_https: bool = False, cert_path: Optional[Path] = None):
-    """Render terminal dashboard with pre-flight summary and single unified URL + QR code."""
     http_scheme = "https" if use_https else "http"
     ws_scheme = "wss" if use_https else "ws"
     url = f"{http_scheme}://{lan_ip}:{port}"
@@ -311,7 +278,6 @@ def print_banner(lan_ip: str, port: int, driver_name: str, is_mock: bool,
     print(f"  • WebSocket      : {ws_url}  (same port)")
     print("─" * 68)
 
-    # Compact pre-flight summary right above the QR code
     if driver_label:
         print(f"  [OK] Driver:  {driver_label}")
     if lan_ok is None or lan_ok:
@@ -357,14 +323,13 @@ async def async_main():
                         help="Enable HTTPS and WSS using an auto-generated self-signed LAN certificate")
     args = parser.parse_args()
 
-    port = args.port or args.ws_port or args.http_port or 8765
+    port = next((v for v in (args.port, args.ws_port, args.http_port) if v is not None), 8765)
 
     client_dir = Path(__file__).resolve().parent.parent / "client"
     if not client_dir.exists():
         print(f"[Error] Client directory not found at: {client_dir}")
         sys.exit(1)
 
-    # Pre-flight checks (each exits cleanly with a readable message on failure)
     driver_label = verify_driver_preflight(force_mock=args.mock)
     lan_ip, lan_ok = detect_lan_ip(args.ip)
     verify_ports_preflight(args.host, port)
@@ -385,10 +350,8 @@ async def async_main():
             ])
             sys.exit(1)
 
-    # Defer virtual-device creation until the first phone connects so P1 stays free
     driver = create_gamepad_driver(force_mock=args.mock, defer_init=True)
 
-    # Unified HTTP + WebSocket server on a single port via websockets process_request
     static_handler = build_static_process_request(client_dir)
     server = ControllerServer(
         driver=driver,
@@ -402,10 +365,13 @@ async def async_main():
         process_request=static_handler,
     )
 
-    # Start unified server before printing the QR code so bind failures never show a broken banner
     try:
         await server.start()
     except OSError as exc:
+        try:
+            driver.close()
+        except Exception:
+            pass
         _port_in_use_box("Unified HTTP/WS", port, "--port", exc)
         sys.exit(1)
 
@@ -413,22 +379,30 @@ async def async_main():
                  driver_label=driver_label, lan_ok=lan_ok,
                  use_https=args.https, cert_path=cert_path)
 
-    # Setup shutdown event
     stop_event = asyncio.Event()
     loop = asyncio.get_running_loop()
 
-    def signal_handler():
-        stop_event.set()
+    def request_stop(*_args):
+        loop.call_soon_threadsafe(stop_event.set)
 
-    for sig in (signal.SIGINT, signal.SIGTERM):
+    for sig_name in ("SIGINT", "SIGTERM"):
+        sig = getattr(signal, sig_name, None)
+        if sig is None:
+            continue
         try:
-            loop.add_signal_handler(sig, signal_handler)
-        except NotImplementedError:
-            # Windows does not support add_signal_handler in all event loops
-            pass
+            loop.add_signal_handler(sig, stop_event.set)
+        except (NotImplementedError, RuntimeError, ValueError):
+            try:
+                signal.signal(sig, request_stop)
+            except (ValueError, OSError):
+                pass
 
     try:
-        await stop_event.wait()
+        while not stop_event.is_set():
+            try:
+                await asyncio.wait_for(stop_event.wait(), timeout=0.5)
+            except asyncio.TimeoutError:
+                pass
     except (asyncio.CancelledError, KeyboardInterrupt):
         pass
     finally:
@@ -443,7 +417,7 @@ def main():
             pass
     try:
         asyncio.run(async_main())
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, asyncio.CancelledError):
         print("\nDaemon terminated by user.")
 
 

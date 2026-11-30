@@ -1,11 +1,4 @@
-/* ==========================================================================
-   Virtual Gamepad — 3-Column Ergonomic Layout
-   Theme: Matte Obsidian (#0A0C10 / #151922) · Electric Yellow (#FACC15)
-   Grid:  1.35fr (Left) | 0.85fr (Center) | 1.35fr (Right)
-   ========================================================================== */
-
 :root {
-    /* Surfaces */
     --chassis-bg:         #0A0C10;
     --control-surface:    #151922;
     --control-surface-hi: #1C2230;
@@ -13,23 +6,19 @@
     --border-control-hi:  rgba(255, 255, 255, 0.14);
     --inner-specular:     rgba(255, 255, 255, 0.10);
 
-    /* Electric yellow */
     --volt-yellow:  #FACC15;
     --volt-glow:    rgba(250, 204, 21, 0.55);
     --volt-fill:    rgba(250, 204, 21, 0.18);
     --volt-dim:     rgba(250, 204, 21, 0.25);
     --grid-divider: rgba(250, 204, 21, 0.25);
 
-    /* Text */
     --text-white: #F3F4F6;
     --text-slate: #7D8590;
     --text-dark:  #484F58;
 
-    /* Status */
     --status-amber: #F59E0B;
     --status-red:   #EF4444;
 
-    /* Component sizes */
     --trigger-w:    clamp(148px, 18vw, 182px);
     --trigger-h:    clamp(44px, 10.5vh, 52px);
     --bumper-w:     clamp(136px, 16.5vw, 168px);
@@ -43,9 +32,14 @@
     --diamond-dim:  clamp(182px, 43vh, 206px);
     --face-btn-dim: clamp(54px, 13vh, 64px);
     --face-btn-label: clamp(18px, 4.2vh, 22px);
+
+    --hud-pill-h:   clamp(22px, 5.6vh, 26px);
+    --hud-font:     clamp(9px, 1.25vw, 11px);
+    --hud-sub-font: clamp(8.5px, 1.1vw, 10px);
+    --paddle-font:  clamp(10px, 1.35vw, 12px);
+    --dpad-font:    clamp(11px, 3vh, 14px);
 }
 
-/* ── 1. Reset & touch hardening ─────────────────────────────────────────── */
 *, *::before, *::after {
     box-sizing: border-box;
     margin: 0;
@@ -69,16 +63,22 @@ html, body {
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
     overscroll-behavior: none;
     touch-action: none;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
 }
 
 button {
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+    overscroll-behavior: none;
     font-family: inherit;
     appearance: none;
     -webkit-appearance: none;
     outline: none;
 }
 
-/* ── 2. Shell, yellow accent strips, 3-column grid ──────────────────────── */
 .controller-shell {
     position: relative;
     width: 100vw;
@@ -86,6 +86,10 @@ button {
     height: 100vh;
     height: 100dvh;
     overflow: hidden;
+    overscroll-behavior: none;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
     background: radial-gradient(ellipse at 50% 35%, #131722 0%, var(--chassis-bg) 65%, #050608 100%);
 }
 
@@ -103,14 +107,26 @@ button {
 .accent-left  { left:  max(12px, env(safe-area-inset-left)); }
 .accent-right { right: max(12px, env(safe-area-inset-right)); }
 
+#visual-rumble-overlay {
+    --rumble-intensity: 0;
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    z-index: 40;
+    box-shadow: inset 0 0 calc(28px + 36px * var(--rumble-intensity)) rgba(250, 204, 21, calc(0.55 * var(--rumble-intensity))),
+                inset 0 0 calc(12px + 18px * var(--rumble-intensity)) rgba(234, 179, 8, calc(0.35 * var(--rumble-intensity)));
+    opacity: var(--rumble-intensity);
+    transition: opacity 60ms linear;
+}
+
 .controller-grid {
     display: grid;
     grid-template-columns: 1.35fr 0.85fr 1.35fr;
     grid-template-rows: minmax(0, 1fr);
     width: 100%;
     height: 100%;
-    padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px)
-             env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+    padding: env(safe-area-inset-top, 0px) max(8px, env(safe-area-inset-right, 0px))
+             env(safe-area-inset-bottom, 0px) max(8px, env(safe-area-inset-left, 0px));
 }
 
 .controller-col {
@@ -123,7 +139,6 @@ button {
 .col-left  { border-right: 1px dashed var(--grid-divider); }
 .col-right { border-left:  1px dashed var(--grid-divider); }
 
-/* ── 3. Swept triggers & bumpers ────────────────────────────────────────── */
 .shoulder-cluster {
     position: absolute;
     top: 10px;
@@ -141,7 +156,7 @@ button {
     justify-content: center;
     align-items: center;
     color: var(--text-white);
-    font-size: 11px;
+    font-size: var(--paddle-font);
     font-weight: 800;
     letter-spacing: 1px;
     cursor: pointer;
@@ -149,7 +164,6 @@ button {
     transition: transform 0.05s ease, box-shadow 0.05s ease, border-color 0.05s ease, background 0.05s ease;
 }
 
-/* Hit-zone extension kept at 4px so the 10px LT/LB gap never double-triggers */
 .trigger-paddle::after, .bumper-paddle::after {
     content: '';
     position: absolute;
@@ -165,9 +179,7 @@ button {
                 inset 0 -2px 0 rgba(0, 0, 0, 0.6),
                 0 4px 12px rgba(0, 0, 0, 0.55);
 }
-/* LT flares up at the outer-left corner, tapers on the lower-inner edge */
 .trigger-lt { border-radius: 28px 8px 10px 22px; }
-/* RT mirrors */
 .trigger-rt { border-radius: 8px 28px 22px 10px; }
 
 .bumper-paddle {
@@ -193,7 +205,6 @@ button {
     text-shadow: 0 0 8px var(--volt-glow);
 }
 
-/* ── 4. Center column ───────────────────────────────────────────────────── */
 .center-top-cluster {
     position: absolute;
     top: 8px;
@@ -258,30 +269,28 @@ button {
     text-shadow: 0 0 8px var(--volt-yellow) !important;
 }
 
-/* Telemetry row: [P1] • Connected • ms + compact settings gear */
 .telemetry-row {
     display: flex;
     align-items: center;
     justify-content: center;
-    flex-wrap: wrap;
-    row-gap: 4px;
+    flex-wrap: nowrap;
     gap: 6px;
     max-width: 100%;
+    min-width: 0;
 }
 
-/* GYRO HUD status pill */
 .gyro-hud-pill {
     display: flex;
     align-items: center;
     gap: 5px;
-    height: 24px;
+    height: var(--hud-pill-h);
     padding: 2px 7px;
     border-radius: 7px;
     background: linear-gradient(180deg, #131720 0%, #090B0F 100%);
     border: 1px solid var(--border-control);
     box-shadow: 0 3px 8px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.06);
     color: var(--text-dark);
-    font-size: 9px;
+    font-size: var(--hud-sub-font);
     font-weight: 800;
     letter-spacing: 0.6px;
     text-transform: uppercase;
@@ -309,7 +318,6 @@ button {
     box-shadow: 0 0 6px var(--volt-yellow);
 }
 
-/* GYRO clutch hold button (center console) */
 .gyro-clutch-btn {
     position: absolute;
     bottom: max(18px, env(safe-area-inset-bottom));
@@ -325,7 +333,7 @@ button {
     background: linear-gradient(180deg, var(--control-surface-hi) 0%, var(--control-surface) 100%);
     border: 1px solid rgba(250, 204, 21, 0.28);
     color: var(--text-slate);
-    font-size: 11px;
+    font-size: var(--paddle-font);
     font-weight: 800;
     letter-spacing: 1.2px;
     cursor: pointer;
@@ -349,8 +357,8 @@ button {
 
 .settings-gear-btn {
     position: relative;
-    width: 24px;
-    height: 24px;
+    width: var(--hud-pill-h);
+    height: var(--hud-pill-h);
     flex-shrink: 0;
     border-radius: 7px;
     background: linear-gradient(180deg, #161B26 0%, #0D1017 100%);
@@ -373,7 +381,6 @@ button {
     line-height: 1;
     pointer-events: none;
 }
-.settings-gear-btn:hover,
 .settings-gear-btn[aria-expanded="true"],
 .settings-gear-btn:active {
     border-color: var(--volt-yellow);
@@ -381,20 +388,29 @@ button {
     background: var(--volt-fill);
     box-shadow: 0 0 10px var(--volt-glow);
 }
+@media (hover: hover) {
+    .settings-gear-btn:hover {
+        border-color: var(--volt-yellow);
+        color: var(--volt-yellow);
+        background: var(--volt-fill);
+        box-shadow: 0 0 10px var(--volt-glow);
+    }
+}
 
-/* Telemetry pill: [P1] • Connected • ms */
 .notch-pill {
     display: flex;
     align-items: center;
     gap: 6px;
     max-width: 100%;
-    height: 24px;
+    min-width: 0;
+    flex: 0 1 auto;
+    height: var(--hud-pill-h);
     padding: 2px 9px;
     background: linear-gradient(180deg, #131720 0%, #090B0F 100%);
     border: 1px solid var(--border-control);
     border-radius: 8px;
     box-shadow: 0 3px 8px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.06);
-    font-size: 10px;
+    font-size: var(--hud-font);
     font-weight: 600;
     letter-spacing: 0.3px;
     white-space: nowrap;
@@ -406,7 +422,7 @@ button {
     border: 1px solid rgba(250, 204, 21, 0.25);
     padding: 1px 5px;
     border-radius: 4px;
-    font-size: 9px;
+    font-size: var(--hud-sub-font);
     font-weight: 800;
 }
 .notch-sep { color: var(--text-dark); font-size: 8px; flex-shrink: 0; }
@@ -419,7 +435,7 @@ button {
 }
 .status-text {
     color: var(--text-slate);
-    font-size: 10px;
+    font-size: var(--hud-font);
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -427,10 +443,10 @@ button {
 .latency-value {
     flex-shrink: 0;
     color: var(--text-slate);
-    font-size: 10px;
+    font-size: var(--hud-font);
     font-variant-numeric: tabular-nums;
 }
-.driver-tag { color: var(--text-slate); font-size: 9px; }
+.driver-tag { color: var(--text-slate); font-size: var(--hud-sub-font); }
 
 .status-badge.connected .status-dot    { background-color: var(--volt-yellow); box-shadow: 0 0 8px var(--volt-yellow); }
 .status-badge.connecting .status-dot   { background-color: var(--status-amber); box-shadow: 0 0 8px var(--status-amber); }
@@ -443,7 +459,6 @@ button {
 }
 @keyframes stale-pulse { from { opacity: 1; } to { opacity: 0.4; } }
 
-/* Inverted triangle (middle band, top: 52%) */
 .inverted-triangle-cluster {
     position: absolute;
     top: 52%;
@@ -518,7 +533,6 @@ button {
     color: var(--volt-yellow) !important;
 }
 
-/* ── 5. Thumbsticks ─────────────────────────────────────────────────────── */
 .thumbstick-housing {
     position: absolute;
     width: var(--stick-socket);
@@ -607,7 +621,6 @@ button {
     transition: background-color 0.1s ease, box-shadow 0.1s ease;
 }
 
-/* Active: yellow ring on the socket + glowing cap */
 .stick-well.active {
     border-color: var(--volt-yellow) !important;
     box-shadow: inset 0 3px 12px rgba(0, 0, 0, 0.85),
@@ -623,7 +636,6 @@ button {
     box-shadow: 0 0 6px var(--volt-yellow);
 }
 
-/* ── 6. D-Pad — circular recessed dish ──────────────────────────────────── */
 .dpad-housing {
     position: absolute;
     right: 14px;
@@ -649,7 +661,6 @@ button {
     pointer-events: none;
 }
 
-/* Cross footprint = exactly 3 arm cells so arms and hub never overlap */
 .dpad-cross-base {
     position: relative;
     width: calc(var(--dpad-arm) * 3);
@@ -669,7 +680,7 @@ button {
     justify-content: center;
     align-items: center;
     color: var(--text-slate);
-    font-size: 13px;
+    font-size: var(--dpad-font);
     cursor: pointer;
     transition: transform 0.05s ease, box-shadow 0.05s ease, border-color 0.05s ease, background 0.05s ease;
 }
@@ -699,7 +710,6 @@ button {
     color: var(--volt-yellow) !important;
 }
 
-/* ── 7. ABXY diamond ────────────────────────────────────────────────────── */
 .action-diamond-housing {
     position: absolute;
     right: 28%;
@@ -779,7 +789,6 @@ button {
 .face-btn.active .btn-legend { color: var(--volt-yellow) !important; text-shadow: 0 0 8px var(--volt-glow) !important; }
 .face-btn.active .btn-inner-ring { border-color: var(--volt-yellow) !important; box-shadow: 0 0 6px var(--volt-glow) !important; }
 
-/* ── 8. Compact landscape (e.g. 667×375): keep everything inside the columns ─ */
 @media (max-height: 400px) {
     :root {
         --stick-socket: 112px;
@@ -792,7 +801,6 @@ button {
     .gyro-clutch-btn { height: 34px; bottom: 12px; }
 }
 
-/* ── 9. Portrait warning ────────────────────────────────────────────────── */
 .portrait-warning {
     display: none;
     position: fixed;
@@ -806,7 +814,8 @@ button {
     align-items: center;
     gap: 16px;
     text-align: center;
-    padding: 24px;
+    padding: max(24px, env(safe-area-inset-top, 0px)) max(24px, env(safe-area-inset-right, 0px))
+             max(24px, env(safe-area-inset-bottom, 0px)) max(24px, env(safe-area-inset-left, 0px));
 }
 .rotate-device-glyph {
     position: relative;
@@ -826,7 +835,6 @@ button {
     .portrait-warning { display: flex; }
 }
 
-/* ── 10. Quick-Settings Slide-Over Drawer ───────────────────────────────── */
 .settings-backdrop {
     position: fixed;
     inset: 0;
@@ -904,11 +912,17 @@ button {
     cursor: pointer;
     transition: border-color 0.12s ease, color 0.12s ease, background 0.12s ease;
 }
-.settings-close-btn:hover,
 .settings-close-btn:active {
     border-color: var(--volt-yellow);
     color: var(--volt-yellow);
     background: var(--volt-fill);
+}
+@media (hover: hover) {
+    .settings-close-btn:hover {
+        border-color: var(--volt-yellow);
+        color: var(--volt-yellow);
+        background: var(--volt-fill);
+    }
 }
 
 .settings-body {
@@ -1068,15 +1082,19 @@ button {
     cursor: pointer;
     transition: border-color 0.12s ease, color 0.12s ease, background 0.12s ease;
 }
-.settings-reset-btn:hover,
 .settings-reset-btn:active {
     border-color: var(--volt-yellow);
     color: var(--volt-yellow);
     background: var(--volt-fill);
 }
+@media (hover: hover) {
+    .settings-reset-btn:hover {
+        border-color: var(--volt-yellow);
+        color: var(--volt-yellow);
+        background: var(--volt-fill);
+    }
+}
 
-
-/* -- 11. Gyro / Motion settings ------------------------------------------- */
 .settings-section-divider {
     margin-top: 4px;
     padding-top: 12px;
@@ -1119,10 +1137,16 @@ button {
     cursor: pointer;
     transition: border-color 0.12s ease, color 0.12s ease, background 0.12s ease;
 }
-.settings-action-btn:hover,
 .settings-action-btn:active,
 .settings-action-btn.calibrated {
     border-color: var(--volt-yellow);
     color: var(--volt-yellow);
     background: var(--volt-fill);
+}
+@media (hover: hover) {
+    .settings-action-btn:hover {
+        border-color: var(--volt-yellow);
+        color: var(--volt-yellow);
+        background: var(--volt-fill);
+    }
 }

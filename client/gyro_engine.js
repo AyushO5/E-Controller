@@ -1,12 +1,6 @@
-/**
- * Gyro Engine v2.0 — Motion Aiming (Right Stick) & Tilt Steering (Left Stick X)
- *
- * Output is normalized floats in [-1, 1] (gx/gy), additively blended onto touch
- * sticks by TouchEngine.getBlendedState(). The 16-byte wire frame is unchanged.
- */
 const GYRO_EMA_ALPHA          = 0.4;
 const GYRO_NOISE_FLOOR_DEG_S  = 2.0;
-const GYRO_AIM_FULL_SCALE     = 100.0;  // excess deg/s at 1.0x sensitivity => full deflection
+const GYRO_AIM_FULL_SCALE     = 100.0;
 const GYRO_STEER_MAX_DEG      = 35.0;
 const GYRO_STEER_DEADBAND_DEG = 0.4;
 const GYRO_LT_THRESHOLD       = 0.15;
@@ -19,12 +13,13 @@ const GYRO_MSG_DENIED = 'Motion sensor permission was denied. Allow Motion & Ori
 
 const _clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const _isNum = (v) => typeof v === 'number' && Number.isFinite(v);
+const _numOrZero = (v) => (typeof v === 'number' && Number.isFinite(v)) ? v : 0;
 const _now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
 
 class GyroEngine {
     constructor() {
-        this.mode        = 'off';       // 'off' | 'right_stick' | 'left_stick_x'
-        this.activation  = 'hold_lt';   // 'hold_lt' | 'hold_clutch' | 'always_on'
+        this.mode        = 'off';
+        this.activation  = 'hold_lt';
         this.sensitivity = 1.2;
         this.antiDeadzone = 0.14;
         this.invertY     = false;
@@ -51,7 +46,6 @@ class GyroEngine {
         this._onOrient = (ev) => this._onDeviceOrientation(ev);
     }
 
-    // ── Setup ─────────────────────────────────────────────────────────────
     init({ onWarningChange } = {}) {
         this._onWarningChange = typeof onWarningChange === 'function' ? onWarningChange : null;
         if (this._inited || typeof window === 'undefined') return;
@@ -92,7 +86,6 @@ class GyroEngine {
         if (this._paused) this.resetOutput();
     }
 
-    // ── Screen orientation (90 vs 270) ────────────────────────────────────
     _getOrientationAngle() {
         let a = null;
         try {
@@ -106,12 +99,10 @@ class GyroEngine {
 
     _updateAngle() {
         const rad = this._getOrientationAngle() * Math.PI / 180;
-        // Round to kill 1e-16 residue so 90/270 are exact mirror images
         this._cosA = Math.round(Math.cos(rad) * 1e9) / 1e9;
         this._sinA = Math.round(Math.sin(rad) * 1e9) / 1e9;
     }
 
-    // ── Sensor listeners & permission ─────────────────────────────────────
     _attachListeners() {
         if (this._listening || typeof window === 'undefined') return;
         window.addEventListener('devicemotion', this._onMotion);
@@ -119,7 +110,6 @@ class GyroEngine {
         this._listening = true;
     }
 
-    /** Call synchronously from a user tap handler. */
     enableFromUserGesture(targetMode) {
         if (typeof window === 'undefined') return;
         this._updateAngle();
@@ -149,7 +139,6 @@ class GyroEngine {
         }
     }
 
-    /** Resume listening at boot when persisted mode is active (no gesture available). */
     resumeIfEnabled() {
         if (this.mode === 'off') return;
         this._attachListeners();
@@ -167,7 +156,7 @@ class GyroEngine {
             if (this.mode === 'off') return;
             const got = (this.mode === 'left_stick_x') ? this._receivedOrientation : this._receivedMotion;
             if (!got && !this._sensorWarning) this._setWarning(GYRO_MSG_NO_EVENTS);
-            else if (!got && this._sensorWarning === GYRO_MSG_INSECURE) { /* keep insecure message */ }
+            else if (!got && this._sensorWarning === GYRO_MSG_INSECURE) { }
         }, GYRO_SENSOR_WATCHDOG_MS);
     }
 
@@ -183,13 +172,11 @@ class GyroEngine {
     }
 
     _sensorOk() {
-        // Valid events arrived: clear any warning unless context is insecure & nothing real arrived
         if (this._sensorWarning && (typeof window === 'undefined' || window.isSecureContext !== false)) {
             this._setWarning('');
         }
     }
 
-    // ── devicemotion: angular velocity → aim ──────────────────────────────
     _onDeviceMotion(ev) {
         const rr = ev && ev.rotationRate;
         if (!rr || !(_isNum(rr.alpha) || _isNum(rr.beta) || _isNum(rr.gamma))) return;
@@ -197,20 +184,23 @@ class GyroEngine {
         this._lastMotionTs = _now();
         this._sensorOk();
 
-        const alpha = Number(rr.alpha) || 0;
-        const beta  = Number(rr.beta)  || 0;
-        const gamma = Number(rr.gamma) || 0;
+        const alpha = _numOrZero(rr.alpha);
+        const beta  = _numOrZero(rr.beta);
+        const gamma = _numOrZero(rr.gamma);
         const cosA = this._cosA, sinA = this._sinA;
 
-        const omegaR = beta * cosA - gamma * sinA;   // pitch
-        const omegaU = beta * sinA + gamma * cosA;   // screen-up axis
-        const omegaF = alpha;                        // screen-normal axis
+        const omegaR = beta * cosA - gamma * sinA;
+        const omegaU = beta * sinA + gamma * cosA;
+        const omegaF = alpha;
 
         let rawYaw;
         const g = ev.accelerationIncludingGravity;
-        if (g && _isNum(g.x) && _isNum(g.y) && _isNum(g.z) && Math.hypot(g.x, g.y) > 2.0) {
-            const gU = Math.abs(g.x * sinA + g.y * cosA);
-            const gF = Math.abs(g.z);
+        const gx = g ? _numOrZero(g.x) : 0;
+        const gy = g ? _numOrZero(g.y) : 0;
+        const gz = g ? _numOrZero(g.z) : 0;
+        if (g && _isNum(g.x) && _isNum(g.y) && _isNum(g.z) && Math.hypot(gx, gy) > 2.0) {
+            const gU = Math.abs(gx * sinA + gy * cosA);
+            const gF = Math.abs(gz);
             const h = Math.hypot(gU, gF) || 1;
             rawYaw = (-omegaU) * (gU / h) + (-omegaF) * (gF / h);
         } else if (beta === 0 && gamma === 0 && alpha !== 0) {
@@ -220,22 +210,22 @@ class GyroEngine {
         }
         const rawPitch = omegaR;
 
-        this._emaYaw   = GYRO_EMA_ALPHA * rawYaw   + (1 - GYRO_EMA_ALPHA) * this._emaYaw;
-        this._emaPitch = GYRO_EMA_ALPHA * rawPitch + (1 - GYRO_EMA_ALPHA) * this._emaPitch;
+        this._emaYaw   = _numOrZero(GYRO_EMA_ALPHA * rawYaw   + (1 - GYRO_EMA_ALPHA) * this._emaYaw);
+        this._emaPitch = _numOrZero(GYRO_EMA_ALPHA * rawPitch + (1 - GYRO_EMA_ALPHA) * this._emaPitch);
     }
 
-    // ── deviceorientation: roll → steer ───────────────────────────────────
     _onDeviceOrientation(ev) {
         if (!ev || !(_isNum(ev.beta) || _isNum(ev.gamma))) return;
         this._receivedOrientation = true;
         this._sensorOk();
 
-        const bRad = (Number(ev.beta)  || 0) * Math.PI / 180;
-        const gRad = (Number(ev.gamma) || 0) * Math.PI / 180;
+        const bRad = _numOrZero(ev.beta)  * Math.PI / 180;
+        const gRad = _numOrZero(ev.gamma) * Math.PI / 180;
         const ux = -Math.cos(bRad) * Math.sin(gRad);
         const uy = Math.sin(bRad);
         const uR = ux * this._cosA - uy * this._sinA;
         const rollDeg = Math.asin(_clamp(-uR, -1, 1)) * (180 / Math.PI);
+        if (!Number.isFinite(rollDeg)) return;
 
         this._latestRollDeg = rollDeg;
         this._hasOrientationSample = true;
@@ -255,7 +245,6 @@ class GyroEngine {
         }
     }
 
-    // ── Clutch button ─────────────────────────────────────────────────────
     _bindClutchButton() {
         const el = document.getElementById('btn-gyro-clutch');
         if (!el) return;
@@ -283,6 +272,7 @@ class GyroEngine {
         el.addEventListener('lostpointercapture', release, { passive: false });
         window.addEventListener('pointerup', release, { passive: false });
         window.addEventListener('pointercancel', release, { passive: false });
+        window.addEventListener('lostpointercapture', release, { passive: false });
     }
 
     _releaseClutch() {
@@ -297,7 +287,6 @@ class GyroEngine {
         if (wasNonZero) window.App?.flushReturnToCenter?.();
     }
 
-    // ── Failsafe ──────────────────────────────────────────────────────────
     resetOutput() {
         const o = this._out;
         o.lx = o.ly = o.rx = o.ry = 0;
@@ -309,9 +298,9 @@ class GyroEngine {
         this._clutchEl?.classList.remove('active');
     }
 
-    // ── Per-frame sampling (zero-alloc) ───────────────────────────────────
     sample(ltNormalized = 0) {
         const o = this._out;
+        const lt = _numOrZero(ltNormalized);
         if (this.mode === 'off' || this._paused) {
             o.lx = o.ly = o.rx = o.ry = 0; o.active = false; o.sending = false;
             this._prevGateOpen = false;
@@ -321,7 +310,7 @@ class GyroEngine {
         let gateOpen;
         if (this.activation === 'always_on')       gateOpen = true;
         else if (this.activation === 'hold_clutch') gateOpen = this._clutchHeld === true;
-        else                                        gateOpen = ltNormalized > GYRO_LT_THRESHOLD;
+        else                                        gateOpen = lt > GYRO_LT_THRESHOLD;
 
         if (!this._prevGateOpen && gateOpen) {
             this._emaYaw = 0; this._emaPitch = 0;
@@ -346,12 +335,12 @@ class GyroEngine {
                 let rx = (this._emaYaw / speed) * outMag;
                 let ry = (this._emaPitch / speed) * outMag;
                 if (this.invertY) ry = -ry;
-                o.rx = _clamp(rx, -1, 1);
-                o.ry = _clamp(ry, -1, 1);
+                o.rx = _clamp(_numOrZero(rx), -1, 1);
+                o.ry = _clamp(_numOrZero(ry), -1, 1);
             }
         } else if (this.mode === 'left_stick_x') {
             if (this._hasOrientationSample) {
-                const delta = this._latestRollDeg - this._rollZeroDeg;
+                const delta = _numOrZero(this._latestRollDeg - this._rollZeroDeg);
                 o.lx = Math.abs(delta) < GYRO_STEER_DEADBAND_DEG ? 0 : _clamp(delta / GYRO_STEER_MAX_DEG, -1, 1);
             }
         }

@@ -4,7 +4,6 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
 
-    <!-- True Fullscreen iOS / Android PWA Support -->
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -16,7 +15,6 @@
     <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-    <!-- Portrait Mode Warning Prompt -->
     <div class="portrait-warning" id="portrait-warning">
         <div class="rotate-device-glyph">
             <div class="rotate-phone-body"></div>
@@ -26,20 +24,17 @@
         <p>Tactile virtual gamepad requires horizontal orientation.</p>
     </div>
 
-    <!-- Main Matte-Black Hardware Controller Shell -->
+    <div id="visual-rumble-overlay" aria-hidden="true"></div>
+
     <main class="controller-shell" id="controller-shell">
 
-        <!-- Top-edge yellow hardware accent strips above the trigger zones -->
         <div class="hw-accent-strip accent-left" aria-hidden="true"></div>
         <div class="hw-accent-strip accent-right" aria-hidden="true"></div>
 
-        <!-- 3-Column Grid: 1.35fr | 0.85fr | 1.35fr -->
         <div class="controller-grid">
 
-            <!-- ══ LEFT COLUMN ══════════════════════════════════════════ -->
             <section class="controller-col col-left" aria-label="Left Controls">
 
-                <!-- LT (swept wing) stacked above LB -->
                 <div class="shoulder-cluster left-shoulder">
                     <button class="trigger-paddle trigger-lt" id="trigger-lt" aria-label="Left Trigger">
                         <span class="paddle-label">LT</span>
@@ -49,7 +44,6 @@
                     </button>
                 </div>
 
-                <!-- Middle-outer: Left Stick (left 28%, top 54%) -->
                 <div class="thumbstick-housing left-stick-housing" aria-label="Left Thumbstick">
                     <div class="bezel-ticks"></div>
                     <div class="stick-well" id="left-stick-zone">
@@ -62,7 +56,6 @@
                     </div>
                 </div>
 
-                <!-- Lower-inner: circular-dish D-Pad (right 14px, bottom 14px) -->
                 <div class="dpad-housing" id="dpad-container" aria-label="Directional Pad">
                     <div class="dpad-dish-rim"></div>
                     <div class="dpad-cross-base">
@@ -83,10 +76,8 @@
                 </div>
             </section>
 
-            <!-- ══ CENTER COLUMN ════════════════════════════════════════ -->
             <section class="controller-col col-center" aria-label="Center Console">
 
-                <!-- Guide sphere + telemetry pill (8px gap) -->
                 <header class="center-top-cluster" id="hardware-notch">
                     <button class="guide-jewel" id="btn-guide" data-button="GUIDE" aria-label="Xbox Guide Button">
                         <div class="jewel-outer-ring">
@@ -116,7 +107,6 @@
                     </div>
                 </header>
 
-                <!-- Middle band (top 52%): inverted triangle View / Menu / Fullscreen -->
                 <div class="inverted-triangle-cluster">
                     <div class="triangle-top-row">
                         <button class="console-btn btn-view" id="btn-back" data-button="BACK" aria-label="View / Back">
@@ -131,17 +121,14 @@
                     </button>
                 </div>
 
-                <!-- Gyro clutch (visible only when Gyro Mode active + Activation = Hold Clutch) -->
                 <button class="gyro-clutch-btn" id="btn-gyro-clutch" type="button" aria-label="Hold Gyro Clutch" hidden>
                     <span class="clutch-reticle" aria-hidden="true">◎</span>
                     <span class="clutch-label">GYRO</span>
                 </button>
             </section>
 
-            <!-- ══ RIGHT COLUMN ═════════════════════════════════════════ -->
             <section class="controller-col col-right" aria-label="Right Controls">
 
-                <!-- RT (swept wing) stacked above RB -->
                 <div class="shoulder-cluster right-shoulder">
                     <button class="trigger-paddle trigger-rt" id="trigger-rt" aria-label="Right Trigger">
                         <span class="paddle-label">RT</span>
@@ -151,7 +138,6 @@
                     </button>
                 </div>
 
-                <!-- Middle-outer: ABXY diamond (right 28%, top 54%) -->
                 <div class="action-diamond-housing" id="action-diamond" aria-label="Action Buttons">
                     <div class="diamond-backing-plate"></div>
                     <button class="face-btn btn-y" data-button="Y" aria-label="Button Y">
@@ -172,7 +158,6 @@
                     </button>
                 </div>
 
-                <!-- Lower-inner: Right Stick (left 14px, bottom 14px) -->
                 <div class="thumbstick-housing right-stick-housing" aria-label="Right Thumbstick">
                     <div class="bezel-ticks"></div>
                     <div class="stick-well" id="right-stick-zone">
@@ -188,7 +173,6 @@
 
         </div>
 
-        <!-- Quick-Settings Slide-Over Drawer -->
         <div class="settings-backdrop" id="settings-backdrop" aria-hidden="true"></div>
         <aside class="settings-drawer" id="settings-drawer" role="dialog" aria-modal="true" aria-labelledby="settings-title" aria-hidden="true">
             <div class="settings-header">
@@ -197,7 +181,6 @@
             </div>
 
             <div class="settings-body">
-                <!-- Deadzone Slider (0% - 25%, default 8%) -->
                 <div class="setting-group">
                     <div class="setting-label-row">
                         <label class="setting-label" for="setting-deadzone">Deadzone</label>
@@ -206,7 +189,6 @@
                     <input class="setting-slider" id="setting-deadzone" type="range" min="0" max="25" step="1" value="8">
                 </div>
 
-                <!-- Stick Sensitivity Slider (60% - 140%, default 100%) -->
                 <div class="setting-group">
                     <div class="setting-label-row">
                         <label class="setting-label" for="setting-sensitivity">Stick Sensitivity</label>
@@ -215,7 +197,6 @@
                     <input class="setting-slider" id="setting-sensitivity" type="range" min="60" max="140" step="5" value="100">
                 </div>
 
-                <!-- Response Curve Toggle (Linear vs. Precision) -->
                 <div class="setting-group">
                     <div class="setting-label-row">
                         <span class="setting-label">Response Curve</span>
@@ -226,7 +207,6 @@
                     </div>
                 </div>
 
-                <!-- Haptic Feedback Toggle -->
                 <div class="setting-group setting-row-inline">
                     <label class="setting-label" for="setting-haptics">Haptic Feedback</label>
                     <label class="toggle-switch">
@@ -235,7 +215,14 @@
                     </label>
                 </div>
 
-                <!-- Motion / Gyroscope -->
+                <div class="setting-group setting-row-inline">
+                    <label class="setting-label" for="setting-visual-rumble">Visual Rumble (Screen Pulse)</label>
+                    <label class="toggle-switch">
+                        <input id="setting-visual-rumble" type="checkbox" checked>
+                        <span class="toggle-track" aria-hidden="true"></span>
+                    </label>
+                </div>
+
                 <div class="settings-section-divider"><span>MOTION &amp; GYRO</span></div>
 
                 <div class="setting-group">
@@ -283,7 +270,6 @@
 
                 <button class="settings-action-btn" id="btn-gyro-calibrate" type="button">Recenter / Calibrate</button>
 
-                <!-- Reset to Defaults -->
                 <div class="settings-footer">
                     <button class="settings-reset-btn" id="btn-settings-reset" type="button">Reset to Defaults</button>
                 </div>
@@ -291,7 +277,6 @@
         </aside>
     </main>
 
-    <!-- Client Engine Scripts (load order: haptics → touch_engine → app) -->
     <script src="haptics.js"></script>
     <script src="gyro_engine.js"></script>
     <script src="touch_engine.js"></script>

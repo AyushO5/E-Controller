@@ -1,11 +1,3 @@
-"""
-Self-signed LAN TLS certificate helper for the optional --https mode.
-
-Generates host/certs/cert.pem + key.pem with SAN = DNS:localhost, IP:127.0.0.1
-and IP:<lan_ip> (required by iOS Safari). Uses `cryptography` when installed,
-otherwise falls back to an `openssl` subprocess.
-"""
-
 import datetime
 import ipaddress
 import os
@@ -17,7 +9,7 @@ import tempfile
 from pathlib import Path
 from typing import List, Optional, Tuple
 
-CERT_VALID_DAYS = 365   # Apple requires < 398 days for TLS server certs
+CERT_VALID_DAYS = 365
 
 
 def _default_certs_dir() -> Path:
@@ -32,7 +24,6 @@ def _parse_ip(value: str):
 
 
 def _san_lists(lan_ip: str) -> Tuple[List[str], List[str]]:
-    """Return (dns_names, ip_strings) to embed in the SAN extension."""
     dns = ["localhost"]
     ips = ["127.0.0.1"]
     if lan_ip:
@@ -45,7 +36,6 @@ def _san_lists(lan_ip: str) -> Tuple[List[str], List[str]]:
 
 
 def _read_cert_info(cert_path: Path):
-    """Return (dns_set, ip_set, not_after_epoch) for a PEM cert."""
     try:
         from cryptography import x509
         from cryptography.x509.oid import ExtensionOID
@@ -71,7 +61,6 @@ def _read_cert_info(cert_path: Path):
 
 
 def cert_has_required_sans(cert_path: Path, key_path: Path, lan_ip: str) -> bool:
-    """True when the existing cert/key pair is valid, unexpired and covers localhost + lan_ip."""
     try:
         if not cert_path.is_file() or not key_path.is_file():
             return False
@@ -95,10 +84,6 @@ def cert_has_required_sans(cert_path: Path, key_path: Path, lan_ip: str) -> bool
     except Exception:
         return False
 
-
-# ---------------------------------------------------------------------------
-# Generators
-# ---------------------------------------------------------------------------
 def _generate_with_cryptography(cert_path: Path, key_path: Path, lan_ip: str) -> None:
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes, serialization
@@ -197,7 +182,6 @@ def _generate_with_openssl(cert_path: Path, key_path: Path, lan_ip: str) -> None
 
 
 def ensure_lan_certificate(lan_ip: str, certs_dir: Optional[Path] = None) -> Tuple[Path, Path, bool]:
-    """Return (cert_path, key_path, created). Regenerates when missing or SAN lacks lan_ip."""
     certs_dir = Path(certs_dir) if certs_dir else _default_certs_dir()
     cert_path = certs_dir / "cert.pem"
     key_path = certs_dir / "key.pem"

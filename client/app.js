@@ -1,116 +1,82 @@
-/**
- * Virtual Gamepad Client — Checkpoint 3
- * Zero-alloc 60Hz binary transport, SUSPENDED state machine,
- * visibilitychange/blur failsafe, guaranteed return-to-center flush,
- * and exponential-backoff reconnect.
- *
- * Wire frame layout (16 bytes, Little-Endian):
- *   [0]     uint8   msg_type   0x01 = input, 0x00 = neutral/suspended
- *   [1]     uint8   seq_num    0–255 wrapping
- *   [2-3]   uint16  buttons    bitmask
- *   [4-5]   int16   lx
- *   [6-7]   int16   ly
- *   [8-9]   int16   rx
- *   [10-11] int16   ry
- *   [12]    uint8   l2         left trigger
- *   [13]    uint8   r2         right trigger
- *   [14-15] uint16  reserved   0x0000
- */
-
-// ─── Wire protocol constants ─────────────────────────────────────────────────
 const MSG_TYPE_INPUT   = 0x01;
 const MSG_TYPE_NEUTRAL = 0x00;
-const FRAME_SIZE       = 16;        // bytes
+const FRAME_SIZE       = 16;
 
-// ─── Connection state machine ─────────────────────────────────────────────────
 const State = Object.freeze({
     DISCONNECTED: 'DISCONNECTED',
     CONNECTING:   'CONNECTING',
     CONNECTED:    'CONNECTED',
-    SUSPENDED:    'SUSPENDED',   // tab hidden / window blurred
+    SUSPENDED:    'SUSPENDED',
     RECONNECTING: 'RECONNECTING',
 });
 
-// ─── Exponential-backoff config ───────────────────────────────────────────────
 const BACKOFF_MIN_MS  = 500;
 const BACKOFF_MAX_MS  = 2000;
 const BACKOFF_FACTOR  = 1.6;
 
-// ─── Persisted Quick-Settings defaults ────────────────────────────────────────
 const SETTINGS_STORAGE_KEY = 'econtroller_settings_v1';
 const DEFAULT_SETTINGS = Object.freeze({
-    deadzone:    0.08,     // 8% scaled radial deadzone (0.00–0.25)
-    sensitivity: 1.0,      // 100% stick sensitivity multiplier (0.60–1.40)
-    curve:       'linear', // 'linear' | 'exponential'
+    deadzone:    0.08,
+    sensitivity: 1.0,
+    curve:       'linear',
     haptics:     true,
-    gyroMode:         'off',      // 'off' | 'right_stick' | 'left_stick_x'
-    gyroActivation:   'hold_lt',  // 'hold_lt' | 'hold_clutch' | 'always_on'
-    gyroSensitivity:  1.2,        // 0.5 – 3.0
-    gyroAntiDeadzone: 0.14,       // 0.00 – 0.25
+    visualRumble: true,
+    gyroMode:         'off',
+    gyroActivation:   'hold_lt',
+    gyroSensitivity:  1.2,
+    gyroAntiDeadzone: 0.14,
     gyroInvertY:      false,
 });
 
-// ─────────────────────────────────────────────────────────────────────────────
 class GamepadApp {
     constructor() {
         this._state = State.DISCONNECTED;
         this.socket = null;
 
-        // ── Zero-alloc frame buffer (pre-allocated once, mutated in-place) ──
         this._buf     = new ArrayBuffer(FRAME_SIZE);
         this._view    = new DataView(this._buf);
         this._u8      = new Uint8Array(this._buf);
 
-        // Pre-build neutral frame bytes once (all zeros → msg_type=0x00)
         this._neutralBuf  = new ArrayBuffer(FRAME_SIZE);
         this._neutralView = new DataView(this._neutralBuf);
-        // neutral buf stays all-zero — MSG_TYPE_NEUTRAL(0x00) at [0]
 
-        // Sequence counter (uint8, wraps 0–255)
         this._seq = 0;
 
-        // Reconnect backoff
+        this._rumblePayload = { lowFreq: 0, highFreq: 0, duration: 160 };
+
         this._reconnectTimer   = null;
         this._reconnectDelayMs = BACKOFF_MIN_MS;
 
-        // Ping / RTT
         this._pingTimer = null;
 
-        // rAF timing
         this._lastFrameTs  = 0;
-        this._targetMs     = 1000 / 60;   // 60 Hz
+        this._targetMs     = 1000 / 60;
 
-        // DOM refs (assigned in init())
         this._statusBadge  = null;
         this._latencyEl    = null;
         this._driverEl     = null;
         this._playerEl     = null;
         this._fullscreenBtn = null;
 
-        // HUD stream state label ('ACTIVE' | 'STALE')
         this._streamState = 'ACTIVE';
 
-        // Stick state tracking for guaranteed return-to-center flushes
         this._prevLx = 0;
         this._prevLy = 0;
         this._prevRx = 0;
         this._prevRy = 0;
         this._flushConsecutiveFrames = 0;
 
-        // Quick-Settings & Screen Wake Lock state
         this._settings = { ...DEFAULT_SETTINGS };
         this._settingsOpen = false;
         this._wakeLock = null;
         this._wakeLockRequested = false;
 
-        // Gyro HUD state
         this._gyroPill = null;
         this._gyroPillActive = false;
         this._gyroClutchBtn = null;
         this._gyroWarningEl = null;
     }
 
-    // ─── Boot ────────────────────────────────────────────────────────────────
     init() {
         this._statusBadge   = document.getElementById('status-badge');
         this._latencyEl     = document.getElementById('latency-badge');
@@ -132,12 +98,11 @@ class GamepadApp {
         this._setupWakeLock();
         this._setupFullscreen();
         this._setupGestureLocks();
-        this._setupVisibilityFailsafe();   // ← Checkpoint 2
+        this._setupVisibilityFailsafe();
         this._connect();
         this._startRAF();
     }
 
-    // ─── State machine ────────────────────────────────────────────────────────
     get state() { return this._state; }
 
     _setState(s, label = '') {
@@ -148,14 +113,17 @@ class GamepadApp {
         if (textEl) textEl.textContent = label || s;
     }
 
-    // ─── WebSocket transport ──────────────────────────────────────────────────
     _wsUrl() {
         const p = new URLSearchParams(window.location.search);
         if (p.has('ws')) return p.get('ws');
         const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-        const host = window.location.hostname || '127.0.0.1';
-        const port = p.get('port') || window.location.port || '8765';
-        return `${wsProto}//${host}:${port}`;
+        const portOverride = p.get('port');
+        if (portOverride) {
+            const host = window.location.hostname || '127.0.0.1';
+            return `${wsProto}//${host}:${portOverride}`;
+        }
+        const originHost = window.location.host || `${window.location.hostname || '127.0.0.1'}:8765`;
+        return `${wsProto}//${originHost}`;
     }
 
     _connect() {
@@ -175,11 +143,11 @@ class GamepadApp {
             this.socket.onerror = () => this.socket?.close();
         } catch (_) {
             this._resetGyro();
+            window.Haptics?.resetVisualRumble();
             this._scheduleReconnect();
         }
     }
 
-    // ─── Gyro helpers ─────────────────────────────────────────────────────────
     _resetGyro() {
         window.GyroEngine?.resetOutput();
         this._setGyroPillActive(false);
@@ -208,9 +176,8 @@ class GamepadApp {
     }
 
     _onOpen() {
-        this._reconnectDelayMs = BACKOFF_MIN_MS;   // reset backoff on success
+        this._reconnectDelayMs = BACKOFF_MIN_MS;
         this._setState(State.CONNECTED, 'Connected');
-        // Transmit HELLO handshake to host immediately upon connection
         if (this.socket && this.socket.readyState === WebSocket.OPEN) {
             this.socket.send(JSON.stringify({ type: 'hello', client: 'web', proto: 3 }));
         }
@@ -220,7 +187,7 @@ class GamepadApp {
     _onClose() {
         this._stopPing();
         this._resetGyro();
-        // Don't override SUSPENDED — it handles its own reconnect path
+        window.Haptics?.resetVisualRumble();
         if (this._state !== State.SUSPENDED) {
             this._setState(State.RECONNECTING, 'Reconnecting…');
         }
@@ -230,7 +197,6 @@ class GamepadApp {
     _scheduleReconnect() {
         if (this._reconnectTimer) return;
         const delay = this._reconnectDelayMs;
-        // Exponential backoff, capped at BACKOFF_MAX_MS
         this._reconnectDelayMs = Math.min(
             Math.round(this._reconnectDelayMs * BACKOFF_FACTOR),
             BACKOFF_MAX_MS,
@@ -253,34 +219,30 @@ class GamepadApp {
                         this._driverEl.textContent = msg.is_mock ? 'Mock Gamepad' : 'OS Xbox 360';
                         this._driverEl.title = msg.driver || '';
                     }
-                    // Update player slot from server
                     if (msg.player && this._playerEl) {
                         this._playerEl.textContent = msg.player;
                     }
                 } else if (msg.type === 'status') {
-                    // Server pushed STALE / ACTIVE watchdog transition
                     this._streamState = msg.state || 'ACTIVE';
                     if (msg.player && this._playerEl) {
                         this._playerEl.textContent = msg.player;
                     }
                     this._applyStreamStateToHUD();
                 } else if (msg.type === 'rumble') {
-                    // Legacy JSON rumble (testing / iOS workaround)
                     window.Haptics?.receiveRumble(msg);
                 }
             } catch (_) {}
             return;
         }
 
-        // Binary rumble frame: [0x02, low_freq, high_freq, player_id] (4 bytes)
         if (ev.data instanceof ArrayBuffer && ev.data.byteLength === 4) {
             const v = new DataView(ev.data);
             if (v.getUint8(0) === 0x02) {
-                window.Haptics?.receiveRumble({
-                    lowFreq:  v.getUint8(1),
-                    highFreq: v.getUint8(2),
-                    duration: 150,
-                });
+                const payload = this._rumblePayload;
+                payload.lowFreq  = v.getUint8(1);
+                payload.highFreq = v.getUint8(2);
+                payload.duration = 160;
+                window.Haptics?.receiveRumble(payload);
             }
         }
     }
@@ -288,11 +250,9 @@ class GamepadApp {
     _applyStreamStateToHUD() {
         if (!this._statusBadge) return;
         const isStale = this._streamState === 'STALE';
-        // Toggle a 'stale' class on the badge for CSS styling
         this._statusBadge.classList.toggle('stale', isStale);
     }
 
-    // ─── Ping / RTT ───────────────────────────────────────────────────────────
     _startPing() {
         this._stopPing();
         this._pingTimer = setInterval(() => {
@@ -306,7 +266,6 @@ class GamepadApp {
         if (this._pingTimer) { clearInterval(this._pingTimer); this._pingTimer = null; }
     }
 
-    // ─── 60 Hz rAF send loop (zero allocations) ───────────────────────────────
     _startRAF() {
         const tick = (ts) => {
             if (ts - this._lastFrameTs >= this._targetMs - 1) {
@@ -318,17 +277,13 @@ class GamepadApp {
         requestAnimationFrame(tick);
     }
 
-    /**
-     * Force-flush return-to-center frame immediately and guarantee for at least 2 consecutive
-     * frames so a single jittery Wi-Fi packet never leaves vgamepad holding the last stick angle.
-     */
     flushReturnToCenter() {
         this._flushConsecutiveFrames = Math.max(this._flushConsecutiveFrames, 2);
-        this._sendFrame(/*force=*/ true);
+        this._sendFrame(true);
     }
 
     _sendFrame(force = false) {
-        if (this._state === State.SUSPENDED) return;   // neutral already sent
+        if (this._state === State.SUSPENDED) return;
         if (!this.socket || this.socket.readyState !== WebSocket.OPEN) return;
 
         const te = window.TouchEngine;
@@ -336,7 +291,6 @@ class GamepadApp {
         this._setGyroPillActive(Boolean(gyroOut && gyroOut.sending));
         const inp  = te.getBlendedState(gyroOut);
 
-        // Detect transition from non-zero to (0, 0) on either stick
         const leftReturnedToCenter  = (this._prevLx !== 0 || this._prevLy !== 0) && (inp.lx === 0 && inp.ly === 0);
         const rightReturnedToCenter = (this._prevRx !== 0 || this._prevRy !== 0) && (inp.rx === 0 && inp.ry === 0);
 
@@ -357,26 +311,23 @@ class GamepadApp {
         const v    = this._view;
         const seq  = this._seq;
 
-        // Mutate the pre-allocated buffer in-place — zero heap allocations
         v.setUint8(0,  MSG_TYPE_INPUT);
         v.setUint8(1,  seq);
-        v.setUint16(2, inp.buttons & 0xFFFF,  true);  // LE
+        v.setUint16(2, inp.buttons & 0xFFFF,  true);
         v.setInt16(4,  inp.lx,                true);
         v.setInt16(6,  inp.ly,                true);
         v.setInt16(8,  inp.rx,                true);
         v.setInt16(10, inp.ry,                true);
         v.setUint8(12, inp.lt & 0xFF);
         v.setUint8(13, inp.rt & 0xFF);
-        v.setUint16(14, 0,                    true);  // reserved
+        v.setUint16(14, 0,                    true);
 
-        this._seq = (seq + 1) & 0xFF;   // 8-bit wrap
+        this._seq = (seq + 1) & 0xFF;
 
         this.socket.send(this._buf);
     }
 
-    // ─── Checkpoint 2: visibility / blur failsafe ─────────────────────────────
     _setupVisibilityFailsafe() {
-        // Page hidden (tab switch, app switcher, screen off)
         document.addEventListener('visibilitychange', () => {
             if (document.hidden) {
                 this._suspend('Tab hidden');
@@ -388,7 +339,6 @@ class GamepadApp {
             }
         });
 
-        // Window loses focus (notification pull-down, home swipe mid-game)
         window.addEventListener('blur', () => this._suspend('Window blur'));
         window.addEventListener('focus', () => this._resume());
     }
@@ -404,8 +354,9 @@ class GamepadApp {
         this._prevRx = 0;
         this._prevRy = 0;
         this._resetGyro();
-        window.TouchEngine?.releaseAll();   // clear all held buttons/sticks
-        this._sendNeutralFrame();   // zero all axes/buttons on host immediately
+        window.Haptics?.resetVisualRumble();
+        window.TouchEngine?.releaseAll();
+        this._sendNeutralFrame();
     }
 
     _resume() {
@@ -425,14 +376,11 @@ class GamepadApp {
         }
     }
 
-    /** Transmit a zeroed 16-byte frame with msg_type=0x00 to zero the host. */
     _sendNeutralFrame() {
         if (!this.socket || this.socket.readyState !== WebSocket.OPEN) return;
-        // neutralBuf is pre-built as all zeros → msg_type = MSG_TYPE_NEUTRAL (0x00)
         this.socket.send(this._neutralBuf);
     }
 
-    // ─── Fullscreen ───────────────────────────────────────────────────────────
     _setupFullscreen() {
         if (!this._fullscreenBtn) return;
         const toggle = async () => {
@@ -448,7 +396,6 @@ class GamepadApp {
         this._fullscreenBtn.addEventListener('click', toggle);
     }
 
-    // ─── Quick-Settings Persistence & Drawer ──────────────────────────────────
     _loadSettings() {
         try {
             const raw = window.localStorage?.getItem(SETTINGS_STORAGE_KEY);
@@ -465,6 +412,9 @@ class GamepadApp {
             }
             if (typeof parsed.haptics === 'boolean') {
                 this._settings.haptics = parsed.haptics;
+            }
+            if (typeof parsed.visualRumble === 'boolean') {
+                this._settings.visualRumble = parsed.visualRumble;
             }
             if (['off', 'right_stick', 'left_stick_x'].includes(parsed.gyroMode)) {
                 this._settings.gyroMode = parsed.gyroMode;
@@ -497,6 +447,7 @@ class GamepadApp {
             curve:       this._settings.curve,
         });
         window.Haptics?.setEnabled(this._settings.haptics);
+        window.Haptics?.setVisualEnabled(this._settings.visualRumble);
         window.GyroEngine?.applySettings({
             mode:         this._settings.gyroMode,
             activation:   this._settings.gyroActivation,
@@ -519,6 +470,7 @@ class GamepadApp {
         const btnLinear  = document.getElementById('btn-curve-linear');
         const btnPrec    = document.getElementById('btn-curve-precision');
         const hapToggle  = document.getElementById('setting-haptics');
+        const visRumbleToggle = document.getElementById('setting-visual-rumble');
         const resetBtn   = document.getElementById('btn-settings-reset');
         const gModeBtns  = document.querySelectorAll('[data-gyro-mode]');
         const gActBtns   = document.querySelectorAll('[data-gyro-act]');
@@ -549,6 +501,7 @@ class GamepadApp {
                 btnPrec.setAttribute('aria-pressed', String(isExp));
             }
             if (hapToggle) hapToggle.checked = this._settings.haptics;
+            if (visRumbleToggle) visRumbleToggle.checked = this._settings.visualRumble;
 
             gModeBtns.forEach((b) => {
                 const on = b.dataset.gyroMode === this._settings.gyroMode;
@@ -620,13 +573,17 @@ class GamepadApp {
             this._saveSettings();
         });
 
-        // ── Gyro controls ──
+        visRumbleToggle?.addEventListener('change', () => {
+            this._settings.visualRumble = Boolean(visRumbleToggle.checked);
+            this._applySettings();
+            this._saveSettings();
+        });
+
         gModeBtns.forEach((btn) => btn.addEventListener('click', () => {
             const mode = btn.dataset.gyroMode;
             this._settings.gyroMode = mode;
             this._applySettings();
             if (mode !== 'off') {
-                // Synchronous inside the tap handler: required for iOS permission prompts
                 window.GyroEngine?.enableFromUserGesture(mode);
             } else {
                 window.GyroEngine?.clearWarning();
@@ -675,6 +632,7 @@ class GamepadApp {
 
         resetBtn?.addEventListener('click', () => {
             this._settings = { ...DEFAULT_SETTINGS };
+            window.Haptics?.resetVisualRumble();
             window.GyroEngine?.clearWarning();
             this._resetGyro();
             syncUI();
@@ -683,7 +641,6 @@ class GamepadApp {
         });
     }
 
-    // ─── Screen Wake Lock ─────────────────────────────────────────────────────
     _setupWakeLock() {
         const acquireOnce = () => {
             this._wakeLockRequested = true;
@@ -707,11 +664,9 @@ class GamepadApp {
                 }
             });
         } catch (_) {
-            // Unsupported, low-battery policy, or page not active — fail silently
         }
     }
 
-    // ─── Gesture locks (pinch-zoom, bounce scroll) ────────────────────────────
     _setupGestureLocks() {
         for (const ev of ['gesturestart', 'gesturechange', 'gestureend']) {
             document.addEventListener(ev, (e) => e.preventDefault(), { passive: false });
@@ -719,7 +674,6 @@ class GamepadApp {
     }
 }
 
-// Boot on DOM ready
 window.addEventListener('DOMContentLoaded', () => {
     window.App = new GamepadApp();
     window.App.init();
