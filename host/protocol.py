@@ -1,22 +1,3 @@
-"""
-Low-latency Gamepad Binary Protocol Parser & Per-Client Watchdog
-Wire format (Checkpoint 2): 16-byte Little-Endian fixed frame
-
-Byte Layout:
-  [0]     uint8   msg_type   0x01 = input frame, 0x00 = neutral/keep-alive
-  [1]     uint8   seq_num    0–255, wraps around
-  [2-3]   uint16  buttons    bitmask (LE)
-  [4-5]   int16   lx         left stick X  [-32768, 32767] (LE)
-  [6-7]   int16   ly         left stick Y  [-32768, 32767] (LE)
-  [8-9]   int16   rx         right stick X [-32768, 32767] (LE)
-  [10-11] int16   ry         right stick Y [-32768, 32767] (LE)
-  [12]    uint8   l2         left trigger  [0, 255]
-  [13]    uint8   r2         right trigger [0, 255]
-  [14-15] uint16  reserved   must be 0x0000
-
-Total: 16 bytes
-"""
-
 import asyncio
 import struct
 import time
@@ -24,21 +5,14 @@ from dataclasses import dataclass
 from enum import Enum, auto
 from typing import Callable, List, Optional
 
-# -----------------------------------------------------------------------------
-# Wire format constants
-# -----------------------------------------------------------------------------
 PACKET_FORMAT = "<BBHhhhhBBH"
-PACKET_SIZE   = struct.calcsize(PACKET_FORMAT)   # 16 bytes
+PACKET_SIZE   = struct.calcsize(PACKET_FORMAT)
 
-MSG_TYPE_INPUT   = 0x01   # normal input frame
-MSG_TYPE_NEUTRAL = 0x00   # explicit neutral / keep-alive (client suspended)
+MSG_TYPE_INPUT   = 0x01
+MSG_TYPE_NEUTRAL = 0x00
 
 assert PACKET_SIZE == 16, f"Unexpected packet size: {PACKET_SIZE}"
 
-
-# -----------------------------------------------------------------------------
-# Button bitmasks — matches standard Xbox 360 layout
-# -----------------------------------------------------------------------------
 class ButtonMask:
     A       = 1 << 0
     B       = 1 << 1
@@ -49,8 +23,8 @@ class ButtonMask:
     BACK    = 1 << 6
     START   = 1 << 7
     GUIDE   = 1 << 8
-    THUMBL  = 1 << 9    # L3
-    THUMBR  = 1 << 10   # R3
+    THUMBL  = 1 << 9
+    THUMBR  = 1 << 10
     DPAD_UP    = 1 << 11
     DPAD_DOWN  = 1 << 12
     DPAD_LEFT  = 1 << 13
@@ -74,10 +48,6 @@ BUTTON_NAMES = {
     ButtonMask.DPAD_RIGHT: "DPAD_RIGHT",
 }
 
-
-# -----------------------------------------------------------------------------
-# GamepadState dataclass
-# -----------------------------------------------------------------------------
 @dataclass
 class GamepadState:
     sequence: int = 0
@@ -86,8 +56,8 @@ class GamepadState:
     ly: int = 0
     rx: int = 0
     ry: int = 0
-    lt: int = 0   # l2 in wire format
-    rt: int = 0   # r2 in wire format
+    lt: int = 0
+    rt: int = 0
 
     def is_pressed(self, mask: int) -> bool:
         return bool(self.buttons & mask)
@@ -107,32 +77,18 @@ class GamepadState:
             f"LT={self.lt}, RT={self.rt})"
         )
 
-
-# -----------------------------------------------------------------------------
-# WatchdogState — per-client stream health
-# -----------------------------------------------------------------------------
 class WatchdogState(Enum):
-    ACTIVE = auto()   # frames arriving on time
-    STALE  = auto()   # no frame within 250ms → driver zeroed
-    STOPPED = auto()  # watchdog shut down (client disconnected)
+    ACTIVE = auto()
+    STALE  = auto()
+    STOPPED = auto()
 
-
-# -----------------------------------------------------------------------------
-# ProtocolParser — 16-byte frame unpacker with 8-bit wrap-around seq guard
-# -----------------------------------------------------------------------------
 class ProtocolParser:
-    """Unpacks the new 16-byte wire frames and enforces 8-bit sequence ordering."""
-
     def __init__(self):
         self.last_seq: Optional[int] = None
         self.total_received:  int = 0
         self.total_dropped:   int = 0
 
     def unpack(self, data: bytes) -> Optional[GamepadState]:
-        """
-        Unpack raw bytes → GamepadState.
-        Returns None for wrong length, bad msg_type, or out-of-order sequence.
-        """
         if len(data) != PACKET_SIZE:
             return None
 
@@ -141,15 +97,13 @@ class ProtocolParser:
 
         self.total_received += 1
 
-        # Explicit neutral frame from suspended client — reset & don't apply
         if msg_type == MSG_TYPE_NEUTRAL:
-            self.last_seq = seq   # still advance sequence window
-            return None           # caller should call driver.reset() separately
+            self.last_seq = seq
+            return None
 
         if msg_type != MSG_TYPE_INPUT:
-            return None   # unknown msg_type, drop silently
+            return None
 
-        # 8-bit wrap-around sequence guard: (new - old) & 0xFF < 128 ⟹ newer
         if not self._is_seq_valid(seq):
             self.total_dropped += 1
             return None
@@ -170,28 +124,16 @@ class ProtocolParser:
         if self.last_seq is None:
             return True
         diff = (seq - self.last_seq) & 0xFF
-        # diff == 0 → duplicate; diff >= 128 → older/reordered → both drop
         return 0 < diff < 128
 
     def is_neutral_frame(self, data: bytes) -> bool:
-        """Cheap check: returns True if the frame is a client-sent neutral (0x00 msg_type)."""
         return len(data) == PACKET_SIZE and data[0] == MSG_TYPE_NEUTRAL
 
     def reset(self):
         self.last_seq = None
 
-
-# -----------------------------------------------------------------------------
-# Watchdog — 250ms per-client stale detector
-# -----------------------------------------------------------------------------
 class Watchdog:
-    """
-    Per-client async watchdog.
-    Transitions to STALE and fires on_stale() if no frame arrives within
-    timeout_seconds (default 0.25 s).  Recovers automatically on next feed().
-    """
-
-    TIMEOUT_SECONDS = 0.25   # 250 ms
+    TIMEOUT_SECONDS = 0.25
 
     def __init__(
         self,
@@ -207,19 +149,16 @@ class Watchdog:
         self._last_feed = time.monotonic()
         self._task: Optional[asyncio.Task] = None
 
-    # ------------------------------------------------------------------
     @property
     def state(self) -> WatchdogState:
         return self._state
 
-    # ------------------------------------------------------------------
     def start(self):
         self._state = WatchdogState.ACTIVE
         self._last_feed = time.monotonic()
         self._task = asyncio.create_task(self._loop(), name="watchdog")
 
     def feed(self):
-        """Call this every time a valid (non-neutral) frame is received."""
         self._last_feed = time.monotonic()
         if self._state == WatchdogState.STALE:
             self._state = WatchdogState.ACTIVE
@@ -234,24 +173,25 @@ class Watchdog:
         if self._task and not self._task.done():
             self._task.cancel()
 
-    # ------------------------------------------------------------------
     async def _loop(self):
-        # Poll at half the timeout period for timely detection
         poll_interval = self.timeout_seconds / 2
-        while self._state != WatchdogState.STOPPED:
-            await asyncio.sleep(poll_interval)
-            if self._state == WatchdogState.STOPPED:
-                break
+        try:
+            while self._state != WatchdogState.STOPPED:
+                await asyncio.sleep(poll_interval)
+                if self._state == WatchdogState.STOPPED:
+                    break
 
-            idle = time.monotonic() - self._last_feed
-            if idle >= self.timeout_seconds and self._state == WatchdogState.ACTIVE:
-                self._state = WatchdogState.STALE
-                print(
-                    f"[Watchdog] STALE — no frame for {idle*1000:.0f}ms. "
-                    f"Zeroing gamepad."
-                )
-                if self.on_stale:
-                    try:
-                        self.on_stale()
-                    except Exception as exc:
-                        print(f"[Watchdog] on_stale error: {exc}")
+                idle = time.monotonic() - self._last_feed
+                if idle >= self.timeout_seconds and self._state == WatchdogState.ACTIVE:
+                    self._state = WatchdogState.STALE
+                    print(
+                        f"[Watchdog] STALE — no frame for {idle*1000:.0f}ms. "
+                        f"Zeroing gamepad."
+                    )
+                    if self.on_stale:
+                        try:
+                            self.on_stale()
+                        except Exception as exc:
+                            print(f"[Watchdog] on_stale error: {exc}")
+        except asyncio.CancelledError:
+            pass

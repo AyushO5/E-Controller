@@ -1,68 +1,51 @@
-/**
- * Haptic Engine — Checkpoint 3
- *
- * Micro-haptics (pointerdown pulses) + bidirectional Host→Client rumble receiver.
- *
- * Platform notes:
- *  - Android Chrome: full navigator.vibrate() support
- *  - iOS Safari: navigator.vibrate is undefined — all calls are silent no-ops
- *  - Rumble throttle: navigator.vibrate() fires at most once per 50ms to
- *    prevent mobile browser vibration-queue lockups
- */
+const _posNum = (v) => {
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+};
+
 class HapticEngine {
     constructor() {
-        /** True only when navigator.vibrate is callable (Android Chrome, Firefox) */
         this.supported = typeof navigator !== 'undefined' &&
                          typeof navigator.vibrate === 'function';
         this.enabled   = true;
 
-        // Rumble throttle state
+        this.visualEnabled = true;
+        this._overlayEl = null;
+        this._visualDecayTimer = null;
+
         this._lastRumbleAt = 0;
         this._RUMBLE_THROTTLE_MS = 50;
+
+        if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+            window.addEventListener('blur', () => this.resetVisualRumble());
+        }
     }
 
-    // ── Micro-haptic pulses ───────────────────────────────────────────────
-
-    /**
-     * Sharp micro-haptic on pointerdown.
-     * @param {'click'|'dpad'|'heavy'|'trigger'} type
-     */
     pulse(type = 'click') {
         if (!this.supported || !this.enabled) return;
         try {
             switch (type) {
-                case 'click':   navigator.vibrate(12); break;  // face buttons
-                case 'dpad':    navigator.vibrate(8);  break;  // d-pad ticks
-                case 'heavy':   navigator.vibrate(25); break;  // bumpers / sticks
-                case 'trigger': navigator.vibrate(18); break;  // LT / RT
+                case 'click':   navigator.vibrate(12); break;
+                case 'dpad':    navigator.vibrate(8);  break;
+                case 'heavy':   navigator.vibrate(25); break;
+                case 'trigger': navigator.vibrate(18); break;
                 default:        navigator.vibrate(10); break;
             }
-        } catch (_) { /* browser policy block — silent */ }
+        } catch (_) { }
     }
 
-    // ── Host → Client rumble receiver ─────────────────────────────────────
-
-    /**
-     * Handle a rumble packet pushed from the host.
-     * Binary frame [0x02, low_freq, high_freq, player_id] is decoded by app.js
-     * into a plain object before being passed here.
-     *
-     * @param {{ lowFreq?: number, highFreq?: number,
-     *           duration?: number,
-     *           weak?: number, strong?: number }} data
-     */
     receiveRumble(data) {
+        if (!data) return;
+
+        this._triggerVisualRumble(data);
+
         if (!this.supported || !this.enabled) return;
 
-        // Throttle: ignore if we fired a vibration within the last 50ms
         const now = performance.now();
         if (now - this._lastRumbleAt < this._RUMBLE_THROTTLE_MS) return;
 
-        // Accept both the new binary-decoded fields (lowFreq/highFreq)
-        // and the legacy JSON fields (weak/strong) for backwards compat.
-        const lowFreq  = data.lowFreq  ?? data.weak   ?? 0;   // [0, 1] or [0, 255]
-        const highFreq = data.highFreq ?? data.strong  ?? 0;
-        // Normalise to [0, 1] — binary path sends raw 0–255 bytes
+        const lowFreq  = _posNum(data.lowFreq  ?? data.weak);
+        const highFreq = _posNum(data.highFreq ?? data.strong);
         const lo = lowFreq  > 1 ? lowFreq  / 255 : lowFreq;
         const hi = highFreq > 1 ? highFreq / 255 : highFreq;
 
@@ -71,15 +54,12 @@ class HapticEngine {
             return;
         }
 
-        const duration = Math.min(Math.max(data.duration ?? 100, 20), 1000);
+        const duration = Math.min(Math.max(_posNum(data.duration) || 100, 20), 1000);
 
         try {
             if (hi > 0.5) {
-                // Strong motor — solid burst
                 navigator.vibrate(duration);
             } else if (lo > 0.1) {
-                // Weak (high-frequency) motor — rapid pulse pattern
-                // e.g. duration=200 → [15,15,15,15,15,15,…] on/off pairs
                 const on  = 15;
                 const off = 15;
                 const reps = Math.min(Math.ceil(duration / (on + off)), 20);
@@ -96,6 +76,53 @@ class HapticEngine {
         } catch (_) {}
     }
 
+    _getOverlay() {
+        if (!this._overlayEl && typeof document !== 'undefined') {
+            this._overlayEl = document.getElementById('visual-rumble-overlay');
+        }
+        return this._overlayEl;
+    }
+
+    _setOverlayIntensity(value) {
+        const el = this._getOverlay();
+        if (el) el.style.setProperty('--rumble-intensity', String(value));
+    }
+
+    resetVisualRumble() {
+        if (this._visualDecayTimer) {
+            clearTimeout(this._visualDecayTimer);
+            this._visualDecayTimer = null;
+        }
+        this._setOverlayIntensity(0);
+    }
+
+    setVisualEnabled(val) {
+        this.visualEnabled = Boolean(val);
+        if (!this.visualEnabled) this.resetVisualRumble();
+    }
+
+    _triggerVisualRumble(data) {
+        if (!this.visualEnabled || !data) return;
+        const rawLow  = _posNum(data.lowFreq  ?? data.weak);
+        const rawHigh = _posNum(data.highFreq ?? data.strong);
+        const lowByte  = (!Number.isInteger(rawLow)  && rawLow  > 0 && rawLow  < 1) ? rawLow  * 255 : rawLow;
+        const highByte = (!Number.isInteger(rawHigh) && rawHigh > 0 && rawHigh < 1) ? rawHigh * 255 : rawHigh;
+        const intensity = Math.min(1, Math.max(lowByte / 255, (highByte / 255) * 0.85));
+
+        if (intensity <= 0) {
+            this.resetVisualRumble();
+            return;
+        }
+
+        this._setOverlayIntensity(intensity);
+        if (this._visualDecayTimer) clearTimeout(this._visualDecayTimer);
+        const decayMs = Math.min(_posNum(data.duration) || 160, 1000);
+        this._visualDecayTimer = setTimeout(() => {
+            this._visualDecayTimer = null;
+            this._setOverlayIntensity(0);
+        }, decayMs);
+    }
+
     setEnabled(val) {
         this.enabled = Boolean(val);
         if (!this.enabled) {
@@ -104,5 +131,4 @@ class HapticEngine {
     }
 }
 
-// Global singleton
 window.Haptics = new HapticEngine();

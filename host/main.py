@@ -1,52 +1,269 @@
 #!/usr/bin/env python3
-"""
-Virtual Gamepad PC Host Daemon
-CLI entry point, LAN IP detection, terminal QR code generation, and server orchestration.
-"""
 
 import argparse
 import asyncio
+import gc
+import importlib
+import ipaddress
 import os
+import re
 import signal
 import socket
+import subprocess
 import sys
 from pathlib import Path
+from typing import List, Optional, Tuple
 
 import qrcode
 
 from gamepad_driver import create_gamepad_driver
-from server import ControllerServer
+from server import ControllerServer, build_static_process_request
+from tls_certs import build_ssl_context, ensure_lan_certificate
+
+VIGEM_URL = "https://github.com/nefarius/ViGEmBus/releases"
+UDEV_RULE_CMD = (
+    "echo 'KERNEL==\"uinput\", MODE=\"0660\", GROUP=\"input\", OPTIONS+=\"static_node=uinput\"' "
+    "| sudo tee /etc/udev/rules.d/99-uinput.rules "
+    "&& sudo udevadm control --reload-rules && sudo udevadm trigger"
+)
+
+def _print_error_box(title: str, lines: List[str]) -> None:
+    print("\n" + "=" * 68)
+    print(f"  [ERROR] {title}")
+    print("-" * 68)
+    for line in lines:
+        print(f"  {line}")
+    print("=" * 68 + "\n")
+
+def verify_driver_preflight(force_mock: bool = False) -> str:
+    if force_mock:
+        return "Mock Gamepad (--mock)"
+
+    if sys.platform == "win32":
+        try:
+            vg = importlib.import_module("vgamepad")
+        except ImportError:
+            _print_error_box("vgamepad is not installed", [
+                "Install it with:",
+                "    pip install vgamepad",
+            ])
+            sys.exit(1)
+
+        test_pad = None
+        try:
+            test_pad = vg.VX360Gamepad()
+        except Exception as exc:
+            _print_error_box("ViGEmBus driver is missing or failed to initialize", [
+                f"Details: {exc}",
+                "Install the ViGEmBus driver from:",
+                f"    {VIGEM_URL}",
+                "Reboot your PC after installing, then start E-Controller again.",
+            ])
+            sys.exit(1)
+        finally:
+            if test_pad is not None:
+                try:
+                    test_pad.reset()
+                    test_pad.update()
+                except Exception:
+                    pass
+                del test_pad
+            gc.collect()
+        return "ViGEmBus (XInput)"
+
+    if sys.platform.startswith("linux"):
+        try:
+            evdev = importlib.import_module("evdev")
+        except ImportError:
+            _print_error_box("evdev is not installed", [
+                "Install it with:",
+                "    pip install evdev",
+            ])
+            sys.exit(1)
+
+        if not os.path.exists("/dev/uinput"):
+            _print_error_box("/dev/uinput not found", [
+                "Load the uinput kernel module with:",
+                "    sudo modprobe uinput",
+            ])
+            sys.exit(1)
+
+        if not os.access("/dev/uinput", os.R_OK | os.W_OK):
+            _print_error_box("Permission denied on /dev/uinput", [
+                "Quick test (resets on reboot):",
+                "    sudo chmod 0666 /dev/uinput",
+                "",
+                "Permanent fix (udev rule):",
+                f"    {UDEV_RULE_CMD}",
+                "    sudo usermod -aG input $USER   # then log out and back in",
+            ])
+            sys.exit(1)
+
+        test_dev = None
+        try:
+            test_dev = evdev.UInput(
+                events={evdev.ecodes.EV_KEY: [evdev.ecodes.BTN_SOUTH]},
+                name="E-Controller Preflight Check",
+            )
+        except Exception as exc:
+            _print_error_box("Could not create a uinput test device", [
+                f"Details: {exc}",
+                "Check /dev/uinput permissions and that the uinput module is loaded.",
+            ])
+            sys.exit(1)
+        finally:
+            if test_dev is not None:
+                try:
+                    test_dev.close()
+                except Exception:
+                    pass
+        return "/dev/uinput (evdev)"
+
+    return "Mock Gamepad"
+
+_VIRTUAL_HINTS = (
+    "wsl", "vethernet", "docker", "hyper-v", "vbox", "virtualbox", "vmware",
+    "vmnet", "br-", "veth", "virbr", "tailscale", "loopback", "pseudo",
+)
+
+
+def _score_lan_candidate(ip_str: str, iface_hint: str = "", is_default_route: bool = False) -> Optional[int]:
+    try:
+        ip = ipaddress.ip_address(ip_str)
+    except ValueError:
+        return None
+    if ip.version != 4 or ip.is_loopback or ip.is_unspecified or ip.is_link_local \
+            or ip.is_multicast or ip.is_reserved:
+        return None
+
+    octets = [int(o) for o in ip_str.split(".")]
+    score = 0
+    if octets[0] == 192 and octets[1] == 168:
+        score += 60
+    elif octets[0] == 10:
+        score += 50
+    elif octets[0] == 172 and 16 <= octets[1] <= 31:
+        score += 30
+    else:
+        score += 5
+
+    if (octets[0], octets[1]) == (192, 168) and octets[2] == 56:
+        score -= 100
+    if (octets[0], octets[1]) == (172, 17):
+        score -= 100
+
+    hint = iface_hint.lower()
+    if any(h in hint for h in _VIRTUAL_HINTS):
+        score -= 100
+    elif any(h in hint for h in ("wi-fi", "wifi", "wlan", "wireless", "ethernet", "eth", "en0", "en1")):
+        score += 20
+
+    if is_default_route:
+        score += 25
+    return score
+
+
+def _interface_candidates() -> List[Tuple[str, str]]:
+    found: List[Tuple[str, str]] = []
+    try:
+        if sys.platform == "win32":
+            out = subprocess.run(["ipconfig"], capture_output=True, text=True, timeout=1.5).stdout
+            adapter = ""
+            for line in out.splitlines():
+                if line and not line.startswith(" ") and line.rstrip().endswith(":"):
+                    adapter = line.strip().rstrip(":")
+                m = re.search(r"IPv4[^:]*:\s*([\d.]+)", line)
+                if m:
+                    found.append((m.group(1), adapter))
+        elif sys.platform.startswith("linux"):
+            out = subprocess.run(["ip", "-o", "-4", "addr", "show", "up"],
+                                 capture_output=True, text=True, timeout=1.5).stdout
+            for line in out.splitlines():
+                m = re.match(r"\d+:\s+(\S+)\s+inet\s+([\d.]+)", line)
+                if m:
+                    found.append((m.group(2), m.group(1)))
+    except Exception:
+        pass
+    return found
+
+
+def detect_lan_ip(override_ip: str = "") -> Tuple[str, bool]:
+    if override_ip:
+        return override_ip, _score_lan_candidate(override_ip) is not None
+
+    candidates: dict = {}
+
+    def add(ip: str, hint: str = "", default_route: bool = False):
+        score = _score_lan_candidate(ip, hint, default_route)
+        if score is not None and (ip not in candidates or score > candidates[ip]):
+            candidates[ip] = score
+
+    for probe in ("8.8.8.8", "1.1.1.1", "192.168.1.1", "10.0.0.1"):
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.settimeout(0.5)
+            s.connect((probe, 80))
+            add(s.getsockname()[0], "", True)
+            s.close()
+        except Exception:
+            pass
+
+    for ip, hint in _interface_candidates():
+        add(ip, hint)
+
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            add(info[4][0])
+    except Exception:
+        pass
+
+    if not candidates:
+        return "127.0.0.1", False
+
+    best_ip = max(candidates, key=candidates.get)
+    return best_ip, True
 
 
 def get_lan_ip() -> str:
-    """Detect the machine's primary local area network (LAN) IPv4 address."""
-    try:
-        # Connect to a public DNS IP (doesn't send any traffic, just routes)
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.settimeout(0.5)
-        s.connect(("8.8.8.8", 80))
-        ip = s.getsockname()[0]
-        s.close()
-        return ip
-    except Exception:
-        pass
+    return detect_lan_ip()[0]
 
-    try:
-        hostname = socket.gethostname()
-        ip = socket.gethostbyname(hostname)
-        if not ip.startswith("127."):
-            return ip
-    except Exception:
-        pass
-
-    return "127.0.0.1"
+def _port_in_use_box(label: str, port: int, flag: str, exc: Exception) -> None:
+    _print_error_box(f"{label} port {port} is already in use", [
+        "Another program (possibly an older E-Controller instance that is still running)",
+        f"is occupying port {port}.",
+        "Close it, or choose a different port with:",
+        f"    {flag} <port>",
+        f"Details: {exc}",
+    ])
 
 
-def print_banner(lan_ip: str, http_port: int, ws_port: int, driver_name: str, is_mock: bool):
-    """Render terminal dashboard with ASCII art and QR code."""
-    query = f"?port={ws_port}" if ws_port != 8765 else ""
-    url = f"http://{lan_ip}:{http_port}{query}"
-    ws_url = f"ws://{lan_ip}:{ws_port}"
+def verify_ports_preflight(bind_host: str, port: int, ws_port: Optional[int] = None) -> None:
+    ports = [("Unified HTTP/WS", port, "--port")]
+    if ws_port is not None and ws_port != port:
+        ports = [("HTTP", port, "--http-port"), ("WebSocket", ws_port, "--ws-port")]
+
+    for label, p, flag in ports:
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            if hasattr(socket, "SO_EXCLUSIVEADDRUSE") and sys.platform == "win32":
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            elif sys.platform != "win32":
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            s.bind((bind_host, p))
+        except OSError as exc:
+            _port_in_use_box(label, p, flag, exc)
+            sys.exit(1)
+        finally:
+            s.close()
+
+def print_banner(lan_ip: str, port: int, driver_name: str, is_mock: bool,
+                 driver_label: str = "", lan_ok: Optional[bool] = None,
+                 use_https: bool = False, cert_path: Optional[Path] = None):
+    http_scheme = "https" if use_https else "http"
+    ws_scheme = "wss" if use_https else "ws"
+    url = f"{http_scheme}://{lan_ip}:{port}"
+    ws_url = f"{ws_scheme}://{lan_ip}:{port}"
+    proto_summary = f"{http_scheme.upper()} + {ws_scheme.upper()}"
 
     print("\n" + "═" * 68)
     print("   🎮  VIRTUAL GAMEPAD - MOBILE TO PC HOST DAEMON  🎮")
@@ -57,8 +274,23 @@ def print_banner(lan_ip: str, http_port: int, ws_port: int, driver_name: str, is
         print("       (Run with `sudo chmod 666 /dev/uinput` for native OS gamepad)")
     else:
         print("    └─ [NATIVE MODE] Active OS-level virtual Xbox 360 controller.")
-    print(f"  • HTTP Server    : {url}")
-    print(f"  • WebSocket URL  : {ws_url}")
+    print(f"  • Unified URL    : {url}")
+    print(f"  • WebSocket      : {ws_url}  (same port)")
+    print("─" * 68)
+
+    if driver_label:
+        print(f"  [OK] Driver:  {driver_label}")
+    if lan_ok is None or lan_ok:
+        print(f"  [OK] Network: {lan_ip}:{port} ({proto_summary} unified single-port)")
+    else:
+        print(f"  [WARN] Network: {lan_ip} — No active Wi-Fi/LAN IP found! Connect to Wi-Fi before scanning.")
+    if use_https:
+        print("  [OK] TLS: self-signed certificate — accept the browser warning once on connect")
+        print("       (Safari: Show Details → visit this website) to unlock UI + WSS + Gyro.")
+        if cert_path:
+            print(f"       Certificate: {cert_path}")
+    if sys.platform == "win32":
+        print("  Tip: If your phone times out, allow Python through Windows Firewall on both Private & Public networks.")
     print("─" * 68)
     print("  📱 SCAN WITH YOUR PHONE'S CAMERA TO CONNECT:")
     print("─" * 68 + "\n")
@@ -78,54 +310,99 @@ def print_banner(lan_ip: str, http_port: int, ws_port: int, driver_name: str, is
 
 async def async_main():
     parser = argparse.ArgumentParser(description="Phone-to-PC Virtual Gamepad Host Daemon")
-    parser.add_argument("--http-port", type=int, default=8080, help="HTTP static server port (default: 8080)")
-    parser.add_argument("--ws-port", type=int, default=8765, help="WebSocket server port (default: 8765)")
+    parser.add_argument("-p", "--port", type=int, default=None,
+                        help="Unified HTTP + WebSocket port (default: 8765)")
+    parser.add_argument("--ws-port", type=int, default=None,
+                        help="Alias for --port (default: 8765)")
+    parser.add_argument("--http-port", type=int, default=None,
+                        help="Legacy alias for --port in unified single-port mode")
     parser.add_argument("--host", type=str, default="0.0.0.0", help="Binding host IP (default: 0.0.0.0)")
     parser.add_argument("--ip", type=str, default="", help="Override advertised LAN IP for QR code")
     parser.add_argument("--mock", action="store_true", help="Force Mock Gamepad driver (console logging)")
+    parser.add_argument("--https", action="store_true",
+                        help="Enable HTTPS and WSS using an auto-generated self-signed LAN certificate")
     args = parser.parse_args()
 
-    lan_ip = args.ip if args.ip else get_lan_ip()
-    client_dir = Path(__file__).resolve().parent.parent / "client"
+    port = next((v for v in (args.port, args.ws_port, args.http_port) if v is not None), 8765)
 
+    client_dir = Path(__file__).resolve().parent.parent / "client"
     if not client_dir.exists():
         print(f"[Error] Client directory not found at: {client_dir}")
         sys.exit(1)
 
-    # Initialize Gamepad Driver
-    driver = create_gamepad_driver(force_mock=args.mock)
+    driver_label = verify_driver_preflight(force_mock=args.mock)
+    lan_ip, lan_ok = detect_lan_ip(args.ip)
+    verify_ports_preflight(args.host, port)
 
-    # Initialize Server
+    ssl_context = None
+    cert_path = None
+    if args.https:
+        try:
+            cert_path, key_path, created = ensure_lan_certificate(lan_ip)
+            ssl_context = build_ssl_context(cert_path, key_path)
+            if created:
+                print(f"[TLS] Generated self-signed certificate for {lan_ip} → {cert_path}")
+        except Exception as exc:
+            _print_error_box("Could not initialize HTTPS certificate", [
+                f"Details: {exc}",
+                "Install the `cryptography` package (pip install cryptography) or OpenSSL,",
+                "or run without --https.",
+            ])
+            sys.exit(1)
+
+    driver = create_gamepad_driver(force_mock=args.mock, defer_init=True)
+
+    static_handler = build_static_process_request(client_dir)
     server = ControllerServer(
         driver=driver,
         client_dir=client_dir,
         host=args.host,
-        http_port=args.http_port,
-        ws_port=args.ws_port,
+        http_port=port,
+        ws_port=port,
         force_mock=args.mock,
+        ssl_context=ssl_context,
+        unified=True,
+        process_request=static_handler,
     )
 
-    print_banner(lan_ip, args.http_port, args.ws_port, driver.device_name, driver.is_mock)
+    try:
+        await server.start()
+    except OSError as exc:
+        try:
+            driver.close()
+        except Exception:
+            pass
+        _port_in_use_box("Unified HTTP/WS", port, "--port", exc)
+        sys.exit(1)
 
-    # Start servers
-    await server.start()
+    print_banner(lan_ip, port, driver.device_name, driver.is_mock,
+                 driver_label=driver_label, lan_ok=lan_ok,
+                 use_https=args.https, cert_path=cert_path)
 
-    # Setup shutdown event
     stop_event = asyncio.Event()
     loop = asyncio.get_running_loop()
 
-    def signal_handler():
-        stop_event.set()
+    def request_stop(*_args):
+        loop.call_soon_threadsafe(stop_event.set)
 
-    for sig in (signal.SIGINT, signal.SIGTERM):
+    for sig_name in ("SIGINT", "SIGTERM"):
+        sig = getattr(signal, sig_name, None)
+        if sig is None:
+            continue
         try:
-            loop.add_signal_handler(sig, signal_handler)
-        except NotImplementedError:
-            # Windows does not support add_signal_handler in all event loops
-            pass
+            loop.add_signal_handler(sig, stop_event.set)
+        except (NotImplementedError, RuntimeError, ValueError):
+            try:
+                signal.signal(sig, request_stop)
+            except (ValueError, OSError):
+                pass
 
     try:
-        await stop_event.wait()
+        while not stop_event.is_set():
+            try:
+                await asyncio.wait_for(stop_event.wait(), timeout=0.5)
+            except asyncio.TimeoutError:
+                pass
     except (asyncio.CancelledError, KeyboardInterrupt):
         pass
     finally:
@@ -133,9 +410,14 @@ async def async_main():
 
 
 def main():
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
     try:
         asyncio.run(async_main())
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, asyncio.CancelledError):
         print("\nDaemon terminated by user.")
 
 
